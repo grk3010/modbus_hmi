@@ -46,8 +46,12 @@ if [ -n "$TARGET_MARKER" ]; then
     fi
     
     echo "Executing update_dashboard.sh --stage2-resume..." >> "$LOG_FILE"
-    # Run as user pi (or restore ownership after) so .git and venv are never locked to root
-    sudo -u pi /bin/bash ./update_dashboard.sh --stage2-resume $TARBALL_ARG >> "$LOG_FILE" 2>&1
+    # Run as user pi (and quote TARBALL_ARG to prevent word splitting / flag injection)
+    if [ -n "$TARBALL_ARG" ]; then
+        sudo -u pi /bin/bash ./update_dashboard.sh --stage2-resume "$TARBALL_ARG" >> "$LOG_FILE" 2>&1
+    else
+        sudo -u pi /bin/bash ./update_dashboard.sh --stage2-resume >> "$LOG_FILE" 2>&1
+    fi
     chown -R pi:pi /home/pi/modbus_hmi 2>/dev/null || true
     
     echo "Updates and dependencies successfully applied." >> "$LOG_FILE"

@@ -219,11 +219,13 @@ class IPAddressInput(ui.input):
         self.value = new_val
 
 class ValveToggle(ui.element):
-    def __init__(self, port_num, initial_state=False, client=None):
+    def __init__(self, port_num, initial_state=False, client=None, can_control_fn=None, on_unauthorized=None):
         super().__init__('div')
         self.port_num = port_num
         self.state = initial_state
         self.modbus_client = client
+        self._can_control_fn = can_control_fn
+        self._on_unauthorized = on_unauthorized
         self._user_action_time = 0.0  # Timestamp of last user toggle
         self._debounce_seconds = 3.0  # Ignore polled updates for this long after a user click
         self.classes('relative inline-flex items-center w-[168px] h-[72px] rounded-full cursor-pointer transition-colors duration-150 active:scale-95 border-4 border-solid shadow-sm select-none shrink-0')
@@ -237,6 +239,12 @@ class ValveToggle(ui.element):
 
     def toggle(self):
         import time
+        if self._can_control_fn and not self._can_control_fn():
+            if self._on_unauthorized:
+                self._on_unauthorized()
+            else:
+                ui.notify("Sign in to control hardware valves.", type="warning")
+            return
         self.state = not self.state
         self._user_action_time = time.time()
         self._update_appearance()
@@ -420,15 +428,29 @@ class GaugeSettingsDialog(ui.dialog):
                     ui.button("Save Changes", on_click=save).props('color=indigo text-white').classes('px-6')
 
 class StorageBrowserDialog(ui.dialog):
+    ALLOWED_ROOTS = (
+        os.path.realpath('/mnt'),
+        os.path.realpath('/media'),
+        os.path.realpath(os.path.dirname(os.path.abspath(__file__))),
+    )
+
+    @classmethod
+    def _is_path_allowed(cls, path: str) -> bool:
+        real = os.path.realpath(path)
+        for root in cls.ALLOWED_ROOTS:
+            if real == root or real.startswith(root + os.sep):
+                return True
+        return False
+
     def __init__(self, initial_dir='/mnt', on_select=None):
         super().__init__()
         self.on_select = on_select
         self._drives_loaded = False
         self.on('hide', self.delete)
-        if not initial_dir or not os.path.exists(initial_dir):
-            self.current_dir = os.path.abspath('/')
-        else:
-            self.current_dir = os.path.abspath(initial_dir)
+        candidate = os.path.realpath(initial_dir) if initial_dir and os.path.exists(initial_dir) else os.path.realpath('/mnt')
+        if not self._is_path_allowed(candidate):
+            candidate = os.path.realpath('/mnt') if os.path.exists('/mnt') else self.ALLOWED_ROOTS[-1]
+        self.current_dir = candidate
             
         with self, ui.card().classes('w-[700px] max-w-[95vw] bg-[#1a1c1e] text-white border-2 border-primary shadow-2xl q-pa-md'):
             with ui.row().classes('w-full items-center justify-between q-mb-sm'):
@@ -459,14 +481,15 @@ class StorageBrowserDialog(ui.dialog):
             self._drives_loaded = True
             drives = {}
             try:
-                out = subprocess.check_output("lsblk -d -o NAME,SIZE,MODEL,TYPE", shell=True).decode()
-                for line in out.split("\n"):
-                    if not line or "NAME" in line: continue
+                out = subprocess.check_output(["lsblk", "-d", "-o", "NAME,SIZE,MODEL,TYPE"], text=True)
+                for line in out.splitlines():
+                    if not line or "NAME" in line:
+                        continue
                     parts = line.split()
-                    if len(parts) >= 3 and "disk" in line:
+                    if len(parts) >= 3 and parts[-1] == "disk":
                         name = parts[0]
                         size = parts[1]
-                        model = " ".join(parts[2:-1]) if len(parts) > 3 else parts[2]
+                        model = " ".join(parts[2:-1]) if len(parts) > 3 else ""
                         if name.startswith("nvme") or name.startswith("sd"):
                             drives[name] = f"/dev/{name} - {size} ({model})"
             except Exception:
@@ -479,7 +502,7 @@ class StorageBrowserDialog(ui.dialog):
 
         with self.list_container:
             parent = os.path.dirname(self.current_dir)
-            if parent != self.current_dir:
+            if parent != self.current_dir and self._is_path_allowed(parent):
                 with ui.row().classes('w-full items-center justify-between q-pa-xs hover:bg-white/10 rounded cursor-pointer no-wrap').on('click', lambda: self._nav(parent)):
                     with ui.row().classes('items-center gap-2'):
                         ui.icon('folder_open', size='sm').classes('text-amber')
@@ -489,7 +512,7 @@ class StorageBrowserDialog(ui.dialog):
                 items = sorted(os.listdir(self.current_dir))
                 for item in items:
                     full_path = os.path.join(self.current_dir, item)
-                    if os.path.isdir(full_path):
+                    if os.path.isdir(full_path) and self._is_path_allowed(full_path):
                         with ui.row().classes('w-full items-center justify-between q-pa-xs hover:bg-white/10 rounded cursor-pointer no-wrap').on('click', lambda p=full_path: self._nav(p)):
                             with ui.row().classes('items-center gap-2 truncate'):
                                 ui.icon('folder', size='sm').classes('text-amber')
@@ -498,7 +521,11 @@ class StorageBrowserDialog(ui.dialog):
                 ui.label(f"Access Denied: {e}").classes('text-xs text-red q-pa-sm')
 
     def _nav(self, path):
-        self.current_dir = os.path.abspath(path)
+        resolved = os.path.realpath(path)
+        if not self._is_path_allowed(resolved):
+            ui.notify("Navigation restricted to storage directories.", type="warning")
+            return
+        self.current_dir = resolved
         self._refresh()
 
     def _confirm(self):
@@ -508,11 +535,19 @@ class StorageBrowserDialog(ui.dialog):
 
     def _new_folder(self):
         def save_folder(name):
-            if not name: return
-            target = os.path.join(self.current_dir, name.strip())
+            if not name:
+                return
+            clean_name = name.strip()
+            if not clean_name or '/' in clean_name or '\\' in clean_name or clean_name in ('.', '..'):
+                ui.notify("Invalid folder name.", type="negative")
+                return
+            target = os.path.realpath(os.path.join(self.current_dir, clean_name))
+            if not self._is_path_allowed(target):
+                ui.notify("Target folder outside allowed storage paths.", type="negative")
+                return
             try:
                 os.makedirs(target, exist_ok=True)
-                ui.notify(f"Created folder {name}", type="positive")
+                ui.notify(f"Created folder {clean_name}", type="positive")
                 self._nav(target)
             except Exception as e:
                 ui.notify(f"Error creating folder: {e}", type="negative")
@@ -520,9 +555,13 @@ class StorageBrowserDialog(ui.dialog):
         KeyboardDialog("New Folder Name", initial_value="", on_save=save_folder).open()
 
     async def _format_drive(self):
+        import re
         dev = self.drive_select.value
         if not dev:
             ui.notify("No drive selected", type="warning")
+            return
+        if not re.fullmatch(r'(nvme[0-9]+n[0-9]+|sd[a-z]+)', str(dev)):
+            ui.notify("Invalid block device identifier.", type="negative")
             return
             
         with ui.dialog() as confirm_dlg, ui.card().classes('bg-dark border border-red-500'):

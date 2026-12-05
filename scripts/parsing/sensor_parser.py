@@ -1,8 +1,18 @@
 import os
 import glob
 import json
-import xml.etree.ElementTree as ET
+import stat
 import zipfile
+
+try:
+    from lxml import etree as ET
+    _XML_PARSER = ET.XMLParser(resolve_entities=False, no_network=True, dtd_validation=False, load_dtd=False)
+except ImportError:
+    import xml.etree.ElementTree as ET
+    _XML_PARSER = None
+
+MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # 100 MB zip-bomb ceiling
+
 
 class SensorParser:
     def __init__(self, iodd_dir="iodd_files"):
@@ -14,15 +24,37 @@ class SensorParser:
         self._extract_all()
         self._parse_all()
 
+    @staticmethod
+    def _safe_extract_zip(zip_file: str, extract_path: str):
+        """Extracts a ZIP archive while preventing Zip Slip, symlinks, and zip bombs."""
+        target_root = os.path.realpath(extract_path)
+        os.makedirs(target_root, exist_ok=True)
+        total_size = 0
+        with zipfile.ZipFile(zip_file, 'r') as zip_ref:
+            for info in zip_ref.infolist():
+                # Reject symlinks stored in zip external_attr
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise ValueError(f"Refusing to extract symlink from archive: {info.filename}")
+                total_size += info.file_size
+                if total_size > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise ValueError(f"Archive exceeds maximum safe uncompressed size ({MAX_ZIP_UNCOMPRESSED_BYTES} bytes)")
+                dest_path = os.path.realpath(os.path.join(target_root, info.filename))
+                if dest_path != target_root and not dest_path.startswith(target_root + os.sep):
+                    raise ValueError(f"Unsafe path traversal detected in archive: {info.filename}")
+            zip_ref.extractall(target_root)
+
     def _extract_all(self):
-        """Extract all zip files in the IODD directory."""
+        """Extract all zip files in the IODD directory safely."""
         for zip_file in glob.glob(os.path.join(self.iodd_dir, "*.zip")):
             folder_name = os.path.splitext(os.path.basename(zip_file))[0]
             extract_path = os.path.join(self.iodd_dir, f"extracted_{folder_name}")
             if not os.path.exists(extract_path):
                 print(f"Extracting {zip_file}...")
-                with zipfile.ZipFile(zip_file, 'r') as zip_ref:
-                    zip_ref.extractall(extract_path)
+                try:
+                    self._safe_extract_zip(zip_file, extract_path)
+                except Exception as e:
+                    print(f"Rejected unsafe IODD archive {zip_file}: {e}")
 
     def _parse_all(self):
         """Find and parse all IODD XML files."""
@@ -35,7 +67,7 @@ class SensorParser:
     def _parse_xml(self, xml_path):
         """Parse a single IODD XML file for ProcessDataIn and device identify."""
         try:
-            tree = ET.parse(xml_path)
+            tree = ET.parse(xml_path, parser=_XML_PARSER) if _XML_PARSER is not None else ET.parse(xml_path)
             root = tree.getroot()
             
             # Extract namespace

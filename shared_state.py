@@ -1,14 +1,20 @@
+import hashlib
+import hmac
 import json
 import os
-from nicegui import ui
+import secrets
+import time
+from nicegui import ui, app
 
 from scripts.parsing.sensor_parser import SensorParser
 from modbus_client import ModbusClient
 from opcua_client import OpcUaClient
 from data_logger import DataLogger
 
-SETTINGS_FILE = "hmi_settings.json"
-IODD_DIR = "iodd_files"
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(PROJECT_ROOT, "hmi_settings.json")
+STORAGE_SECRET_FILE = os.path.join(PROJECT_ROOT, ".storage_secret")
+IODD_DIR = os.path.join(PROJECT_ROOT, "iodd_files")
 
 settings = {"master_type": "NQ-MP8L (8 Ports)"}
 settings.update({str(i): "" for i in range(1, 9)})
@@ -20,7 +26,133 @@ modbus_client = ModbusClient()
 opcua_client = OpcUaClient(settings)
 data_logger = DataLogger()
 
+# --- Security Helpers (Storage Secret, Salted Password Hashing, Rate Limiting) ---
+
+_LOGIN_FAILURES = {}  # {client_key: (fail_count, lockout_until)}
+_MAX_LOGIN_ATTEMPTS = 5
+_LOCKOUT_SECONDS = 30
+
+
+def get_or_create_storage_secret() -> str:
+    """Returns a per-device random secret for signing NiceGUI session cookies."""
+    if os.path.exists(STORAGE_SECRET_FILE):
+        try:
+            with open(STORAGE_SECRET_FILE, "r") as f:
+                secret = f.read().strip()
+            if len(secret) >= 32:
+                return secret
+        except Exception as e:
+            print(f"Warning: could not read storage secret: {e}")
+
+    secret = secrets.token_urlsafe(48)
+    tmp_path = STORAGE_SECRET_FILE + ".tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secret + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, STORAGE_SECRET_FILE)
+    return secret
+
+
+def hash_password(plaintext: str) -> str:
+    """Hashes a password using scrypt with a random 16-byte salt."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(plaintext.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return f"scrypt${salt.hex()}${dk.hex()}"
+
+
+def _is_hashed_password(stored: str) -> bool:
+    return isinstance(stored, str) and stored.startswith("scrypt$") and stored.count("$") == 2
+
+
+def verify_config_password(candidate: str) -> bool:
+    """Constant-time password check supporting salted scrypt hashes and legacy plaintext fallback."""
+    if not isinstance(candidate, str):
+        return False
+    stored = settings.get("config_password", "admin")
+    if _is_hashed_password(stored):
+        try:
+            _, salt_hex, hash_hex = stored.split("$", 2)
+            salt = bytes.fromhex(salt_hex)
+            expected = bytes.fromhex(hash_hex)
+            actual = hashlib.scrypt(candidate.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected))
+            return hmac.compare_digest(actual, expected)
+        except Exception:
+            return False
+    return hmac.compare_digest(candidate.encode("utf-8"), str(stored).encode("utf-8"))
+
+
+def set_config_password(plaintext: str) -> None:
+    """Stores a newly hashed password in settings (does not persist until save_settings)."""
+    settings["config_password"] = hash_password(plaintext)
+
+
+def get_client_ip(client=None) -> str:
+    try:
+        c = client or ui.context.client
+        if c and getattr(c, "request", None) and c.request.client:
+            return c.request.client.host or "unknown"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def is_local_kiosk_client(client=None) -> bool:
+    """True only when connected directly from the local kiosk browser on loopback."""
+    host = get_client_ip(client)
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
+def is_authenticated() -> bool:
+    try:
+        return app.storage.user.get("authenticated_until", 0) >= time.time()
+    except Exception:
+        return False
+
+
+def can_control_hardware(client=None) -> bool:
+    """Allows hardware actuation on the local touchscreen or for authenticated remote operators."""
+    return is_local_kiosk_client(client) or is_authenticated()
+
+
+def check_login_rate_limit(client_key: str) -> float:
+    """Returns remaining lockout seconds (>0 if currently locked out, else 0.0)."""
+    count, lockout_until = _LOGIN_FAILURES.get(client_key, (0, 0.0))
+    now = time.time()
+    if lockout_until > now:
+        return lockout_until - now
+    return 0.0
+
+
+def record_login_failure(client_key: str) -> float:
+    """Records a failed login attempt and returns lockout duration if threshold reached."""
+    count, _ = _LOGIN_FAILURES.get(client_key, (0, 0.0))
+    count += 1
+    if count >= _MAX_LOGIN_ATTEMPTS:
+        lockout_until = time.time() + _LOCKOUT_SECONDS
+        _LOGIN_FAILURES[client_key] = (0, lockout_until)
+        return float(_LOCKOUT_SECONDS)
+    _LOGIN_FAILURES[client_key] = (count, 0.0)
+    return 0.0
+
+
+def clear_login_failures(client_key: str) -> None:
+    _LOGIN_FAILURES.pop(client_key, None)
+
+
+def _write_settings_file():
+    tmp_file = SETTINGS_FILE + ".tmp"
+    fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(settings, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_file, SETTINGS_FILE)
+
+
 def load_settings():
+    migrated_pw = False
     if os.path.exists(SETTINGS_FILE):
         try:
             with open(SETTINGS_FILE, "r") as f:
@@ -28,22 +160,32 @@ def load_settings():
                 settings.update(loaded)
         except Exception as e:
             print(f"Error loading settings: {e}")
-            
+
+    # Auto-migrate any legacy plaintext password to a salted scrypt hash
+    stored_pw = settings.get("config_password")
+    if stored_pw and not _is_hashed_password(stored_pw):
+        settings["config_password"] = hash_password(str(stored_pw))
+        migrated_pw = True
+
+    if migrated_pw:
+        try:
+            _write_settings_file()
+        except Exception as e:
+            print(f"Warning: could not persist migrated password hash: {e}")
+
     # Apply configured database storage path dynamically
     db_path = settings.get("db_storage_path", "")
     if db_path:
         data_logger.update_db_path(db_path, migrate=False)
 
+
 load_settings()
 
-def save_settings():
-    tmp_file = SETTINGS_FILE + ".tmp"
-    with open(tmp_file, "w") as f:
-        json.dump(settings, f, indent=2, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_file, SETTINGS_FILE)
-    ui.notify("Settings saved!", type="positive")
+
+def save_settings(notify: bool = True):
+    _write_settings_file()
+    if notify:
+        ui.notify("Settings saved!", type="positive")
 
 def get_effective_units(port_num):
     if settings.get(f"{port_num}_override_units", False):

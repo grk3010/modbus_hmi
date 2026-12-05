@@ -37,8 +37,13 @@ class ModbusClient:
         self.byte_swap = False
         self.word_swap = False
 
-        # Performance cache for sensor layouts
+        # Performance cache for sensor layouts (keyed by product_id)
         self._layout_cache = {}
+        # Serialize concurrent Modbus TCP read/write transactions on shared client
+        self._io_lock = asyncio.Lock()
+
+    def clear_layout_cache(self):
+        self._layout_cache.clear()
 
     @staticmethod
     def get_modbus_layout(master_type, port_num, sensor_map=None):
@@ -82,7 +87,7 @@ class ModbusClient:
             self.client.close()
             self.client = None
         if self.client is None:
-            self.client = AsyncModbusTcpClient(self.host, port=self.port)
+            self.client = AsyncModbusTcpClient(self.host, port=self.port, timeout=1.5, retries=1)
         self.connected = await self.client.connect()
         if not self.connected:
             logger.error(f"Failed to connect to Modbus Master at {self.host}:{self.port}")
@@ -263,7 +268,7 @@ class ModbusClient:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _do_discover)
 
-    def decode_payload(self, raw_registers, sensor_map):
+    def decode_payload(self, raw_registers, sensor_map, product_id=None):
         """
         Decodes a list of 16-bit registers returned by Modbus into sensor values
         based on the IODD sensor_map dictionary with layout caching for CM4 efficiency.
@@ -271,9 +276,9 @@ class ModbusClient:
         if not raw_registers or not sensor_map:
             return {}
 
-        # Retrieve or compute pre-compiled layout metadata
-        map_id = id(sensor_map)
-        layout_meta = self._layout_cache.get(map_id)
+        # Retrieve or compute pre-compiled layout metadata (keyed by product_id when provided)
+        cache_key = product_id if product_id is not None else id(sensor_map)
+        layout_meta = self._layout_cache.get(cache_key)
         if layout_meta is None:
             max_bit = max([v["bit_offset"] + v["bit_length"] for v in sensor_map.values()]) if sensor_map else 0
             expected_words = (max_bit + 15) // 16
@@ -287,7 +292,7 @@ class ModbusClient:
                 is_signed = var_info.get("datatype") == "IntegerT"
                 compiled_vars.append((var_name, bit_offset, bit_length, mask, is_signed))
             layout_meta = (expected_words, byte_len, compiled_vars)
-            self._layout_cache[map_id] = layout_meta
+            self._layout_cache[cache_key] = layout_meta
 
         expected_words, byte_len, compiled_vars = layout_meta
 
@@ -324,79 +329,144 @@ class ModbusClient:
 
         return decoded_data
 
+    def _reset_connection_on_error(self, mark_offline_ports=None):
+        self.connected = False
+        self.master_online = False
+        if self.client:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+            self.client = None
+        for p in (mark_offline_ports if mark_offline_ports is not None else range(1, 9)):
+            self.port_status[p] = False
+
     async def poll_ports(self, hmi_settings, sensor_parser):
         """
-        Continuously polls ports that are configured in hmi_settings.
+        Continuously polls ports configured in hmi_settings.
+        Coalesces contiguous Modbus register blocks into bulk reads (<= 120 words)
+        to minimize TCP round-trips on the CM4, with automatic per-port fallback.
         """
+        MAX_BULK_WORDS = 120  # Modbus spec allows up to 125 holding registers per read
+
         while True:
-            is_sim = hmi_settings.get("use_simulation", False)
-            if is_sim:
-                self.master_online = True
-                await asyncio.sleep(1.0)
-                continue
+            try:
+                is_sim = hmi_settings.get("use_simulation", False)
+                if is_sim:
+                    self.master_online = True
+                    await asyncio.sleep(1.0)
+                    continue
 
-            target_ip = hmi_settings.get("master_ip", "127.0.0.1")
-            
-            if not self.connected or self.host != target_ip:
-                self.host = target_ip
-                await self.connect()
-
-            if not self.connected:
-                self.master_online = False
-                for i in range(1, 9):
-                    self.port_status[i] = False
-                await asyncio.sleep(2)
-                continue
+                target_ip = hmi_settings.get("master_ip", "127.0.0.1")
                 
-            self.master_online = True
-            self.byte_swap = hmi_settings.get("byte_swap", False)
-            self.word_swap = hmi_settings.get("word_swap", False)
-            
-            master_type = hmi_settings.get("master_type", "NQ-MP8L")
-            max_ports = 8 if "8" in master_type else 4
+                if not self.connected or self.host != target_ip:
+                    self.host = target_ip
+                    async with self._io_lock:
+                        await self.connect()
 
-            for port_str, product_id in hmi_settings.items():
-                if port_str in ["master_type", "master_ip"] or "_" in port_str or not product_id:
+                if not self.connected:
+                    self.master_online = False
+                    for i in range(1, 9):
+                        self.port_status[i] = False
+                    await asyncio.sleep(2)
                     continue
                     
-                port_num = int(port_str)
-                if port_num > max_ports:
-                    continue
-
-                addr_default = self.start_address + ((port_num - 1) * self.words_per_port)
-                address = int(hmi_settings.get(f"{port_num}_modbus_address", addr_default))
-                count = int(hmi_settings.get(f"{port_num}_modbus_length", self.words_per_port))
+                self.master_online = True
+                self.byte_swap = hmi_settings.get("byte_swap", False)
+                self.word_swap = hmi_settings.get("word_swap", False)
                 
-                try:
-                    # Read defined registers per port
-                    response = await self.client.read_holding_registers(address=address, count=count)
-                    if not response.isError():
-                        self.port_raw_data[port_num] = response.registers
-                        sensor_map = sensor_parser.get_sensor_map(product_id)
-                        decoded = self.decode_payload(response.registers, sensor_map)
-                        self.port_data[port_num] = decoded
-                        self.port_status[port_num] = True
-                    else:
-                        self.port_status[port_num] = False
-                        logger.error(f"Error reading port {port_num}")
-                except Exception as e:
-                    self.port_status[port_num] = False
-                    logger.error(f"Exception polling port {port_num}: {e}")
-                    # Socket failure: disconnect cleanly and break out immediately
-                    self.connected = False
-                    self.master_online = False
-                    if self.client:
-                        try:
-                            self.client.close()
-                        except Exception:
-                            pass
-                        self.client = None
-                    for remaining_p in range(port_num + 1, 9):
-                        self.port_status[remaining_p] = False
-                    break
+                master_type = hmi_settings.get("master_type", "NQ-MP8L")
+                max_ports = 8 if "8" in master_type else 4
 
-            # Polling delay
-            await asyncio.sleep(0.5)
+                # Build list of active configured ports: (port_num, product_id, address, count)
+                active_ports = []
+                for port_str, product_id in list(hmi_settings.items()):
+                    if not port_str.isdigit() or not product_id:
+                        continue
+                    port_num = int(port_str)
+                    if port_num < 1 or port_num > max_ports:
+                        continue
+                    addr_default = self.start_address + ((port_num - 1) * self.words_per_port)
+                    address = int(hmi_settings.get(f"{port_num}_modbus_address", addr_default))
+                    count = int(hmi_settings.get(f"{port_num}_modbus_length", self.words_per_port))
+                    if count > 0:
+                        active_ports.append((port_num, product_id, address, count))
+
+                # Sort by Modbus start address and group into contiguous/nearby spans <= MAX_BULK_WORDS
+                active_ports.sort(key=lambda item: item[2])
+                batches = []
+                for entry in active_ports:
+                    _, _, addr, cnt = entry
+                    if not batches:
+                        batches.append([entry])
+                    else:
+                        first_addr = batches[-1][0][2]
+                        prev_end = max(x[2] + x[3] for x in batches[-1])
+                        new_end = max(prev_end, addr + cnt)
+                        gap = addr - prev_end
+                        if (new_end - first_addr) <= MAX_BULK_WORDS and gap <= 16:
+                            batches[-1].append(entry)
+                        else:
+                            batches.append([entry])
+
+                connection_failed = False
+                for batch in batches:
+                    if connection_failed:
+                        break
+
+                    if len(batch) > 1:
+                        start_addr = batch[0][2]
+                        total_count = max(x[2] + x[3] for x in batch) - start_addr
+                        try:
+                            async with self._io_lock:
+                                if not self.client:
+                                    connection_failed = True
+                                    break
+                                response = await self.client.read_holding_registers(address=start_addr, count=total_count)
+                            if not response.isError() and len(response.registers) >= total_count:
+                                regs = response.registers
+                                for port_num, product_id, address, count in batch:
+                                    rel = address - start_addr
+                                    port_regs = regs[rel:rel + count]
+                                    self.port_raw_data[port_num] = port_regs
+                                    sensor_map = sensor_parser.get_sensor_map(product_id)
+                                    self.port_data[port_num] = self.decode_payload(port_regs, sensor_map, product_id=product_id)
+                                    self.port_status[port_num] = True
+                                continue
+                        except Exception as e:
+                            logger.error(f"Exception during bulk Modbus read ({start_addr}+{total_count}): {e}")
+                            self._reset_connection_on_error()
+                            connection_failed = True
+                            break
+
+                    # Single-port read (or fallback if a bulk read returned a Modbus exception)
+                    for port_num, product_id, address, count in batch:
+                        try:
+                            async with self._io_lock:
+                                if not self.client:
+                                    connection_failed = True
+                                    break
+                                response = await self.client.read_holding_registers(address=address, count=count)
+                            if not response.isError():
+                                self.port_raw_data[port_num] = response.registers
+                                sensor_map = sensor_parser.get_sensor_map(product_id)
+                                self.port_data[port_num] = self.decode_payload(response.registers, sensor_map, product_id=product_id)
+                                self.port_status[port_num] = True
+                            else:
+                                self.port_status[port_num] = False
+                                logger.error(f"Error reading port {port_num}")
+                        except Exception as e:
+                            logger.error(f"Exception polling port {port_num}: {e}")
+                            self._reset_connection_on_error()
+                            connection_failed = True
+                            break
+
+                # Polling delay
+                await asyncio.sleep(0.5)
+            except Exception as loop_e:
+                logger.error(f"Unexpected error in Modbus poll loop: {loop_e}")
+                self._reset_connection_on_error()
+                await asyncio.sleep(2.0)
 
     async def write_valve(self, port_num: int, state: bool):
         """
@@ -404,7 +474,10 @@ class ModbusClient:
         For the Keyence MP-F, when 'Valve Control Mode' is 'External Input Control',
         Bit 0 = Open Valve, Bit 1 = Close Valve.
         """
-        if not self.connected:
+        if not isinstance(port_num, int) or not (1 <= port_num <= 8):
+            logger.error(f"Refusing valve write to out-of-range port: {port_num}")
+            return False
+        if not self.connected or not self.client:
             return False
             
         # Keyence NQ Modbus mapping for Process Data Out starts at 2049
@@ -415,7 +488,10 @@ class ModbusClient:
         val = 1 if state else 2
         
         try:
-            response = await self.client.write_register(address, val)
+            async with self._io_lock:
+                if not self.client:
+                    return False
+                response = await self.client.write_register(address, val)
             return not response.isError()
         except Exception as e:
             logger.error(f"Error writing valve to port {port_num}: {e}")
@@ -426,6 +502,9 @@ class ModbusClient:
         Resets the accumulated flow on Keyence MP-F sensors.
         Sends a CIP explicit message to IO-Link ISDU Index 600, Subindex 0 with value 0.
         """
+        if not isinstance(port_num, int) or not (1 <= port_num <= 8):
+            logger.error(f"Refusing flow reset on out-of-range port: {port_num}")
+            return False
         def _do_reset():
             try:
                 with CIPDriver(self.host) as master:

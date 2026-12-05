@@ -1,25 +1,53 @@
 from nicegui import ui, app
+import asyncio
+import ipaddress
 import os
 import time
-from shared_state import settings, save_settings, modbus_client, sensor_parser, IODD_DIR, data_logger
+import ifaddr
+from shared_state import (
+    settings,
+    save_settings,
+    modbus_client,
+    sensor_parser,
+    IODD_DIR,
+    data_logger,
+    get_client_ip,
+    check_login_rate_limit,
+    verify_config_password,
+    set_config_password,
+    record_login_failure,
+    clear_login_failures,
+)
 from components import SimulationToggle, HostNetworkToggle, KeyboardInput, NumberInput, IPAddressInput, StorageLocationInput
 from utils import generate_qr_svg
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IODD_ABS_DIR = os.path.abspath(IODD_DIR)
 
 @ui.page('/config')
 def config_page():
+    client = ui.context.client
     if app.storage.user.get('authenticated_until', 0) < time.time():
         with ui.column().classes('w-full h-screen items-center justify-center q-pa-xl bg-[#121212]'):
             ui.label('Configuration Access').classes('text-h4 font-bold text-white q-mb-md')
             password_input = KeyboardInput(label='Password', password=True).classes('w-64').props('dark outlined')
             
             def check_password():
-                if password_input.value == settings.get('config_password', 'admin'):
+                client_ip = get_client_ip(client)
+                remaining = check_login_rate_limit(client_ip)
+                if remaining > 0:
+                    ui.notify(f'Too many failed attempts. Try again in {int(remaining)}s.', type='negative')
+                    return
+                if verify_config_password(password_input.value or ''):
+                    clear_login_failures(client_ip)
                     app.storage.user['authenticated_until'] = time.time() + 1800  # 30 mins
                     ui.navigate.to('/config')
                 else:
-                    ui.notify('Incorrect password', type='negative')
+                    lock = record_login_failure(client_ip)
+                    if lock > 0:
+                        ui.notify(f'Locked out for {int(lock)}s after repeated failed logins.', type='negative')
+                    else:
+                        ui.notify('Incorrect password', type='negative')
                     password_input.value = ''
             
             ui.button('Login', icon='login', on_click=check_password).props('color="primary"').classes('q-mt-md w-64')
@@ -44,18 +72,23 @@ def config_page():
             with ui.row().classes('w-full justify-between items-center'):
                 ui.label("IO Link Master Configuration").classes('text-h6')
             
+            # Precompute sensor icon relative URLs once per page load (avoids os.path calls every 0.25s binding tick)
+            icon_url_cache = {}
+            for _pid in available_sensors:
+                if _pid:
+                    _ic = sensor_parser.get_sensor_icon(_pid)
+                    if _ic:
+                        icon_url_cache[_pid] = f"/iodd_assets/{os.path.relpath(_ic, IODD_ABS_DIR)}"
+
+            def get_icon_src(pid):
+                return icon_url_cache.get(pid, "")
+
             @ui.refreshable
             def port_mapping_ui():
                 master_type = settings.get("master_type", "NQ-MP8L (8 Ports)")
                 num_ports = 8 if "8" in master_type else 4
                 
                 for i in range(1, num_ports + 1):
-                    def get_icon_src(pid):
-                        ic = sensor_parser.get_sensor_icon(pid)
-                        if ic:
-                            return f"/iodd_assets/{os.path.relpath(ic, os.path.abspath(IODD_DIR))}"
-                        return ""
-
                     # We pass the loop variable through default arg to capture it
                     def on_setting_change(e, port_num=i):
                         save_settings()
@@ -146,10 +179,17 @@ def config_page():
                         host_ip_input.on('update:model-value', save_settings)
 
                 async def toggle_local_host(state):
-                    import asyncio
+                    ip_to_use = (settings.get("host_ip", "172.16.1.1") or "").strip()
+                    if state:
+                        try:
+                            ipaddress.IPv4Address(ip_to_use)
+                        except ValueError:
+                            ui.notify(f"Invalid IPv4 address: '{ip_to_use}'", type="negative")
+                            host_toggle.state = False
+                            host_toggle._update_appearance()
+                            return
                     settings["host_local_network"] = state
                     save_settings()
-                    ip_to_use = settings.get("host_ip", "172.16.1.1")
                     
                     host_toggle.set_processing(True)
                     try:
@@ -183,15 +223,15 @@ def config_page():
                 ip_label.bind_text_from(settings, 'master_ip', backward=lambda ip: f"Current Master IP: {ip if ip else '127.0.0.1'}")
                 
                 def get_network_interfaces():
-                    import subprocess
                     interfaces = []
                     try:
-                        output = subprocess.check_output("ip -o addr show", shell=True).decode()
-                        for line in output.split("\n"):
-                            if not line: continue
-                            parts = line.split()
-                            if len(parts) >= 4 and parts[2] == "inet":
-                                interfaces.append({"iface": parts[1], "ip": parts[3]})
+                        for adapter in ifaddr.get_adapters():
+                            for ip in adapter.ips:
+                                if isinstance(ip.ip, str):
+                                    interfaces.append({
+                                        "iface": adapter.nice_name,
+                                        "ip": f"{ip.ip}/{ip.network_prefix}",
+                                    })
                     except Exception:
                         pass
                     if not interfaces:
@@ -334,8 +374,19 @@ def config_page():
             ui.label("System Settings").classes('text-h6')
 
             with ui.expansion('Security Settings', icon='security').classes('w-full bg-dark rounded q-my-sm'):
-                pw_input = KeyboardInput(label="Config Password", password=True, value=settings.get('config_password', 'admin')).classes('w-full')
-                pw_input.bind_value(settings, 'config_password').on('update:model-value', save_settings)
+                pw_input = KeyboardInput(label="New Config Password", password=True, value='').classes('w-full')
+
+                def update_config_pw():
+                    new_pw = (pw_input.value or '').strip()
+                    if len(new_pw) < 4:
+                        ui.notify("Password must be at least 4 characters.", type="warning")
+                        return
+                    set_config_password(new_pw)
+                    save_settings(notify=False)
+                    pw_input.value = ''
+                    ui.notify("Configuration password updated (salted hash stored).", type="positive")
+
+                ui.button("Update Password", icon="key", on_click=update_config_pw).props('color=primary dense').classes('w-full q-mt-sm')
 
             with ui.expansion('Dashboard Slot Mapping', icon='dashboard').classes('w-full bg-dark rounded q-my-sm'):
                 ui.label("Manually assign physical ports to dashboard locations:").classes('text-xs text-grey-4 mb-2')
@@ -372,13 +423,15 @@ def config_page():
                     save_settings()
                     
                     with ui.dialog() as dialog, ui.card():
+                        dialog.on('hide', dialog.delete)
                         ui.label("Database Location Updated").classes('text-h6 font-bold')
                         ui.label(f"Target directory: {new_path if new_path else 'Default (./)'}").classes('text-sm text-grey-4 q-mb-md')
                         ui.label("Would you like to move your existing historical database records to the new location to preserve past charts?").classes('text-sm')
                         
                         with ui.row().classes('w-full justify-end q-mt-md gap-2'):
-                            def do_migrate(should_migrate):
-                                data_logger.update_db_path(new_path, migrate=should_migrate)
+                            async def do_migrate(should_migrate):
+                                ui.notify("Applying database location..." if not should_migrate else "Migrating database in background...", type="info")
+                                await data_logger.update_db_path_async(new_path, migrate=should_migrate)
                                 ui.notify("Database path applied successfully.", type="positive")
                                 dialog.close()
                                 
@@ -390,11 +443,14 @@ def config_page():
 
                 def confirm_reset():
                     with ui.dialog() as dialog, ui.card():
+                        dialog.on('hide', dialog.delete)
                         ui.label("Are you sure you want to delete all historical sensor data? This cannot be undone.").classes('text-red font-bold q-mb-md')
                         with ui.row().classes('w-full justify-end q-mt-md gap-4'):
                             ui.button("Cancel", on_click=dialog.close).props('flat')
-                            def do_reset():
-                                if data_logger.clear_database():
+                            async def do_reset():
+                                ui.notify("Clearing and vacuuming database...", type="info")
+                                ok = await data_logger.clear_database_async()
+                                if ok:
                                     ui.notify("Database cleared successfully.", type="positive")
                                 else:
                                     ui.notify("Failed to clear database.", type="negative")
@@ -413,10 +469,10 @@ def config_page():
                 KeyboardInput(label="Start Node ID").classes('w-full').bind_value(settings, "opcua_node_start").on('update:model-value', save_settings)
                 KeyboardInput(label="Stop Node ID").classes('w-full').bind_value(settings, "opcua_node_stop").on('update:model-value', save_settings)
 
-            with ui.expansion('Raw Data Diagnostic', icon='query_stats').classes('w-full bg-dark rounded q-my-sm'):
+            with ui.expansion('Raw Data Diagnostic', icon='query_stats').classes('w-full bg-dark rounded q-my-sm') as diag_exp:
                 ui.label("Latest raw registers (Hex):").classes('text-xs text-grey-4 mb-2')
                 
-                # Update loop for raw data
+                # Update loop for raw data (runs only while expansion is open, with diff-checking)
                 raw_labels = {}
                 for p_idx in range(1, 9):
                     with ui.row().classes('w-full items-center gap-2 no-wrap'):
@@ -424,12 +480,13 @@ def config_page():
                         raw_labels[p_idx] = ui.label("[]").classes('font-mono text-xs truncate flex-1 overflow-hidden')
                 
                 def update_diagnostics():
+                    if not diag_exp.value:
+                        return
                     for p_idx, label in raw_labels.items():
                         regs = modbus_client.port_raw_data.get(p_idx, [])
-                        if regs:
-                            label.text = " ".join([f"{r:04X}" for r in regs[:6]]) + ("..." if len(regs) > 6 else "")
-                        else:
-                            label.text = "No data"
+                        new_txt = (" ".join([f"{r:04X}" for r in regs[:6]]) + ("..." if len(regs) > 6 else "")) if regs else "No data"
+                        if label.text != new_txt:
+                            label.set_text(new_txt)
                 
                 ui.timer(1.0, update_diagnostics)
 
@@ -580,9 +637,12 @@ def config_page():
                     file_path = os.path.join(IODD_DIR, fname)
                     with open(file_path, 'wb') as f:
                         f.write(e.content.read())
-                ui.notify(f"Uploaded {fname}")
-                sensor_parser._extract_all()
-                sensor_parser._parse_all()
+                ui.notify(f"Uploaded {fname}. Parsing IODD archive...")
+                def _reload_iodd():
+                    sensor_parser._extract_all()
+                    sensor_parser._parse_all()
+                await asyncio.to_thread(_reload_iodd)
+                modbus_client.clear_layout_cache()
                 # Reload page to refresh select options
                 ui.navigate.to('/config')
 

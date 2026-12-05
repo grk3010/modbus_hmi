@@ -30,11 +30,27 @@ if [ -z "$dev_name" ]; then
     exit 1
 fi
 
+# Allowlist block device names (NVMe or USB/SATA disks only; never mmcblk/loop/paths)
+if ! [[ "$dev_name" =~ ^(nvme[0-9]+n[0-9]+|sd[a-z]+)$ ]]; then
+    echo "Error: Invalid or disallowed block device name '$dev_name'." >&2
+    exit 1
+fi
+
 target_disk="/dev/$dev_name"
-target_part="${target_disk}p1"
+if [[ "$dev_name" == nvme* ]]; then
+    target_part="${target_disk}p1"
+else
+    target_part="${target_disk}1"
+fi
 
 if [ ! -b "$target_disk" ]; then
     echo "Error: Block device $target_disk not found!"
+    exit 1
+fi
+
+# Safety check: refuse to format any disk holding /, /boot, or /boot/firmware
+if lsblk -no MOUNTPOINT "$target_disk" 2>/dev/null | grep -qE '^(/|/boot|/boot/firmware)$'; then
+    echo "Error: Refusing to format $target_disk because it contains an active system mount!" >&2
     exit 1
 fi
 
@@ -93,8 +109,9 @@ fi
 echo "Mounting $mount_point..."
 mount -a
 
-echo "Setting generous ownership permissions for non-root users..."
-chmod 777 "$mount_point" || true
+echo "Setting ownership permissions for pi user..."
+chown pi:pi "$mount_point" || true
+chmod 755 "$mount_point" || true
 
 echo ""
 echo "==========================================="

@@ -56,7 +56,8 @@ if [ "$OVERLAY_ACTIVE" = true ] && [ "$IS_STAGE2_RESUME" = false ]; then
   
   echo "Dropping persistent update flag at $MARKER_FILE..."
   sudo touch "$MARKER_FILE"
-  sudo chmod 777 "$MARKER_FILE" || true
+  sudo chown pi:pi "$MARKER_FILE" 2>/dev/null || true
+  sudo chmod 640 "$MARKER_FILE" || true
   
   if [ -n "$1" ]; then
     if [ ! -f "$1" ]; then
@@ -68,9 +69,11 @@ if [ "$OVERLAY_ACTIVE" = true ] && [ "$IS_STAGE2_RESUME" = false ]; then
     STAGED_TARBALL="${MARKER_DIR}/.staged_update.tar.gz"
     echo "Persisting offline update archive to $STAGED_TARBALL..."
     sudo cp "$1" "$STAGED_TARBALL"
-    sudo chmod 666 "$STAGED_TARBALL" || true
+    sudo chown pi:pi "$STAGED_TARBALL" 2>/dev/null || true
+    sudo chmod 640 "$STAGED_TARBALL" || true
     echo "$STAGED_TARBALL" | sudo tee "${MARKER_FILE}_target" > /dev/null
-    sudo chmod 777 "${MARKER_FILE}_target" || true
+    sudo chown pi:pi "${MARKER_FILE}_target" 2>/dev/null || true
+    sudo chmod 640 "${MARKER_FILE}_target" || true
   fi
   
   echo "Disabling OverlayFS to temporarily unlock base storage..."
@@ -86,6 +89,32 @@ if [ -n "$1" ]; then
   TARBALL="$1"
   if [ ! -f "$TARBALL" ]; then
     echo "Error: File not found: $TARBALL"
+    exit 1
+  fi
+
+  # Optional cryptographic signature verification when a signing public key is provisioned
+  PUBKEY="/etc/modbus_hmi/update_pub.pem"
+  if [ -f "$PUBKEY" ]; then
+    SIG_FILE="${TARBALL}.sig"
+    if [ ! -f "$SIG_FILE" ]; then
+      echo "Error: Update signature required ($SIG_FILE missing)."
+      exit 1
+    fi
+    if ! openssl dgst -sha256 -verify "$PUBKEY" -signature "$SIG_FILE" "$TARBALL" >/dev/null 2>&1; then
+      echo "Error: Update archive signature verification FAILED!"
+      exit 1
+    fi
+    echo "Cryptographic signature verified."
+  fi
+
+  # Security check: inspect archive members before extraction (block path traversal, absolute paths, links, devices)
+  echo "Validating archive entries..."
+  if tar -tzf "$TARBALL" 2>/dev/null | grep -qE '(^/|^\.\./|/\.\./|/\.\.$|^\.\.$)'; then
+    echo "Error: Unsafe path traversal entry detected in archive. Aborting."
+    exit 1
+  fi
+  if tar -tvzf "$TARBALL" 2>/dev/null | grep -qE '^[lhcbps]'; then
+    echo "Error: Disallowed link or special device entry detected in archive. Aborting."
     exit 1
   fi
 

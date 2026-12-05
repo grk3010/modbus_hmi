@@ -5,8 +5,20 @@
 
 IP_ADDR=${1:-172.16.1.1}
 
+# Strictly validate IPv4 format to prevent nmcli / dnsmasq.conf directive injection
+if ! [[ "$IP_ADDR" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    echo "Error: Invalid IPv4 address format: $IP_ADDR" >&2
+    exit 1
+fi
+for octet in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; do
+    if (( 10#$octet > 255 )); then
+        echo "Error: IPv4 octet out of range in: $IP_ADDR" >&2
+        exit 1
+    fi
+done
+
 # Extract the first 3 octets to form the subnet prefix
-PREFIX=$(echo "$IP_ADDR" | cut -d. -f1-3)
+PREFIX="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
 
 # Dynamically find the connection for eth0
 CONN_UUID=$(nmcli -t -f UUID,DEVICE connection show | grep ":eth0$" | cut -d: -f1)

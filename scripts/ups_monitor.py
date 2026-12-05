@@ -3,6 +3,9 @@ import time
 import logging
 import subprocess
 import os
+import signal
+import threading
+
 try:
     from gpiozero import DigitalInputDevice
 except ImportError:
@@ -14,17 +17,34 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 
 # Configuration
 DI_PIN = 16  # CM4 GPIO 16 (DI1 on reTerminal DM)
-DELAY_SECONDS = 5  # Increased to 5s to ignore industrial noise/voltage dips
-# We use pull_up=True because the UPS is an Open Collector (floating when good)
-PULL_UP = True 
+DELAY_SECONDS = 5.0  # Ignore industrial noise/voltage dips shorter than 5s
+PULL_UP = True  # UPS is Open Collector (floating when good)
 
-logging.info(f"Starting UPS Monitor on GPIO {DI_PIN}")
-logging.info(f"NORMAL State: Pin is HIGH (1)")
-logging.info(f"POWER FAIL State: Pin goes LOW (0)")
+logging.info(f"Starting interrupt-driven UPS Monitor on GPIO {DI_PIN}")
+logging.info("NORMAL State: Pin value == 1")
+logging.info("POWER FAIL State: Pin value == 0")
 
-# Initialize the GPIO pin
-# Logic: pull_up=True ensures the pin is 1 unless the UPS pulls it to ground (0)
-ups_pin = DigitalInputDevice(DI_PIN, pull_up=PULL_UP)
+ups_pin = DigitalInputDevice(DI_PIN, pull_up=PULL_UP, bounce_time=0.05)
+state_changed = threading.Event()
+stop_event = threading.Event()
+
+
+def _on_edge():
+    state_changed.set()
+
+
+ups_pin.when_activated = _on_edge
+ups_pin.when_deactivated = _on_edge
+
+
+def _handle_signal(signum, frame):
+    stop_event.set()
+    state_changed.set()
+
+
+signal.signal(signal.SIGTERM, _handle_signal)
+signal.signal(signal.SIGINT, _handle_signal)
+
 
 def safe_poweroff():
     logging.critical("Initiating safe poweroff sequence!")
@@ -38,31 +58,38 @@ def safe_poweroff():
     # the reTerminal DM CM4 will automatically power on and boot up cleanly.
     subprocess.run(['sudo', 'shutdown', '-h', 'now'])
 
-# Main loop
-power_fail_start_time = None
 
 try:
-    while True:
-        # LOGIC: 
-        # ups_pin.value == 0 means the UPS has grounded the pin (Power Failed)
-        # ups_pin.value == 1 means the UPS is open (Power is Good)
+    while not stop_event.is_set():
+        state_changed.clear()
+
         if ups_pin.value == 0:
-            if power_fail_start_time is None:
-                power_fail_start_time = time.time()
-                logging.warning("Power failure detected! Waiting to verify...")
-            else:
-                elapsed = time.time() - power_fail_start_time
-                if elapsed >= DELAY_SECONDS:
-                    logging.critical(f"Power failure confirmed for {DELAY_SECONDS}s. Shutting down cleanly.")
-                    safe_poweroff()
-                    time.sleep(60) 
+            logging.warning(f"Power failure detected! Waiting {DELAY_SECONDS}s to verify...")
+            deadline = time.monotonic() + DELAY_SECONDS
+            aborted = False
+
+            while not stop_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                # Sleep efficiently until either an edge occurs or the debounce window elapses
+                state_changed.wait(timeout=remaining)
+                state_changed.clear()
+                if ups_pin.value != 0:
+                    logging.info("Power restored. Shutdown sequence aborted.")
+                    aborted = True
+                    break
+
+            if not aborted and not stop_event.is_set() and ups_pin.value == 0:
+                logging.critical(f"Power failure confirmed for {DELAY_SECONDS}s. Shutting down cleanly.")
+                safe_poweroff()
+                stop_event.wait(timeout=60)
         else:
-            if power_fail_start_time is not None:
-                logging.info("Power restored. Shutdown sequence aborted.")
-                power_fail_start_time = None
-        
-        time.sleep(0.1)
+            # Sleep at ~0% CPU until a hardware GPIO edge wakes this thread (periodic 60s safety check)
+            state_changed.wait(timeout=60.0)
 except KeyboardInterrupt:
     logging.info("UPS Monitor stopped by user.")
 except Exception as e:
     logging.error(f"UPS Monitor error: {e}")
+finally:
+    ups_pin.close()

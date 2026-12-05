@@ -266,13 +266,9 @@ def index():
             
             if raw_val is None: return '---'
 
-            # Apply scaling
-            val = apply_unit_scaling(raw_val, v_type, int(p))
-            
-            # Keyence sensors often have a 0.1 multiplier for the base unit 
-            # (e.g. 100 on Modbus = 10.0 kPa or 10.0 L/min)
-            # This applies to MP-FN Flow/Pres and GP-M Temp/Pres
-            val /= 10.0
+            # Keyence sensors use a 0.1 resolution multiplier for base engineering units
+            # Divide by 10.0 BEFORE unit conversion so affine conversions (°C <-> °F) are exact
+            val = apply_unit_scaling(raw_val / 10.0, v_type, int(p))
             
             return f"{val:.1f} {unit}"
 
@@ -283,27 +279,35 @@ def index():
         _, p_mp2, f_mp2 = get_effective_units(int(mp2))
         _, p_mp3, f_mp3 = get_effective_units(int(mp3))
 
-        # Update sensors visually if online
-        _set_label('gp1_val', _get_val(gp1, 'Pressure', p_gp1, 'pres'))
-        _set_label('gp1_val_mob', _get_val(gp1, 'Pressure', p_gp1, 'pres'))
+        # Compute each sensor reading once and mirror to both desktop & mobile elements
+        v_gp1 = _get_val(gp1, 'Pressure', p_gp1, 'pres')
+        _set_label('gp1_val', v_gp1)
+        _set_label('gp1_val_mob', v_gp1)
         
-        _set_label('gp2_val', _get_val(gp2, 'Pressure', p_gp2, 'pres'))
-        _set_label('gp2_val_mob', _get_val(gp2, 'Pressure', p_gp2, 'pres'))
+        v_gp2 = _get_val(gp2, 'Pressure', p_gp2, 'pres')
+        _set_label('gp2_val', v_gp2)
+        _set_label('gp2_val_mob', v_gp2)
         
-        _set_label('mp1_flow', _get_val(mp1, '1FlowInst', f_mp1, 'flow'))
-        _set_label('mp1_pres', _get_val(mp1, '1Pressure', p_mp1, 'pres'))
-        _set_label('mp1_flow_mob', _get_val(mp1, '1FlowInst', f_mp1, 'flow'))
-        _set_label('mp1_pres_mob', _get_val(mp1, '1Pressure', p_mp1, 'pres'))
+        f_m1 = _get_val(mp1, '1FlowInst', f_mp1, 'flow')
+        p_m1 = _get_val(mp1, '1Pressure', p_mp1, 'pres')
+        _set_label('mp1_flow', f_m1)
+        _set_label('mp1_pres', p_m1)
+        _set_label('mp1_flow_mob', f_m1)
+        _set_label('mp1_pres_mob', p_m1)
         
-        _set_label('mp2_flow', _get_val(mp2, '1FlowInst', f_mp2, 'flow'))
-        _set_label('mp2_pres', _get_val(mp2, '1Pressure', p_mp2, 'pres'))
-        _set_label('mp2_flow_mob', _get_val(mp2, '1FlowInst', f_mp2, 'flow'))
-        _set_label('mp2_pres_mob', _get_val(mp2, '1Pressure', p_mp2, 'pres'))
+        f_m2 = _get_val(mp2, '1FlowInst', f_mp2, 'flow')
+        p_m2 = _get_val(mp2, '1Pressure', p_mp2, 'pres')
+        _set_label('mp2_flow', f_m2)
+        _set_label('mp2_pres', p_m2)
+        _set_label('mp2_flow_mob', f_m2)
+        _set_label('mp2_pres_mob', p_m2)
         
-        _set_label('mp3_flow', _get_val(mp3, '1FlowInst', f_mp3, 'flow'))
-        _set_label('mp3_pres', _get_val(mp3, '1Pressure', p_mp3, 'pres'))
-        _set_label('mp3_flow_mob', _get_val(mp3, '1FlowInst', f_mp3, 'flow'))
-        _set_label('mp3_pres_mob', _get_val(mp3, '1Pressure', p_mp3, 'pres'))
+        f_m3 = _get_val(mp3, '1FlowInst', f_mp3, 'flow')
+        p_m3 = _get_val(mp3, '1Pressure', p_mp3, 'pres')
+        _set_label('mp3_flow', f_m3)
+        _set_label('mp3_pres', p_m3)
+        _set_label('mp3_flow_mob', f_m3)
+        _set_label('mp3_pres_mob', p_m3)
 
         # Update Red X overlays based on actual port status
         is_sim = settings.get("use_simulation", False)

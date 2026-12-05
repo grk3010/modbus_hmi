@@ -2,11 +2,20 @@ import asyncio
 import os
 from nicegui import ui, app
 
-from shared_state import settings, modbus_client, opcua_client, data_logger, sensor_parser, IODD_DIR
+from shared_state import (
+    settings,
+    modbus_client,
+    opcua_client,
+    data_logger,
+    sensor_parser,
+    IODD_DIR,
+    get_or_create_storage_secret,
+)
 import pages.dashboard
 import pages.sensor
 import pages.charts
 import pages.config
+import pages.compressor
 
 # --- UI Styling ---
 # Optimized for Raspberry Pi CM4 VideoCore VI GPU & Capacitive Touchscreen:
@@ -160,6 +169,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         port=8080,
         dark=True,
         title='Industrial HMI',
-        storage_secret='industrial_hmi_secret',
+        storage_secret=get_or_create_storage_secret(),
         binding_refresh_interval=0.25,
+        reload=False,
     )
