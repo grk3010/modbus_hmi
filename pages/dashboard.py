@@ -1,6 +1,6 @@
 import os
 from nicegui import ui
-from shared_state import settings, modbus_client, opcua_client, sensor_parser, get_effective_units, apply_unit_scaling
+from shared_state import settings, modbus_client, opcua_client, sensor_parser, get_effective_units, apply_unit_scaling, get_configured_masters
 
 @ui.page('/')
 def index():
@@ -10,7 +10,7 @@ def index():
         with ui.row().classes('items-center gap-4'):
             with ui.row().classes('items-center gap-2'):
                 global_status = ui.image('/iodd_assets/assets/disconnected.png').classes('w-6 h-6 object-contain')
-                ui.label('I-O Link Master').classes('text-subtitle1 text-grey')
+                master_status_lbl = ui.label('I-O Link Master').classes('text-subtitle1 text-grey')
         ui.space()
         ui.button('Charts', icon='show_chart', on_click=lambda: ui.navigate.to('/charts')).props('flat')
         ui.button('Configuration', icon='settings', on_click=lambda: ui.navigate.to('/config')).props('flat')
@@ -207,9 +207,21 @@ def index():
                 _make_mp_card(p, name_fallback, key_prefix)
                     
     def update_cards():
-        new_status_src = '/iodd_assets/assets/connected.png' if modbus_client.master_online else '/iodd_assets/assets/disconnected.png'
+        masters = get_configured_masters()
+        is_sim = settings.get("use_simulation", False)
+        if len(masters) > 1:
+            online_cnt = len(masters) if is_sim else sum(1 for m in masters if modbus_client.master_status.get(m["ip"], False))
+            all_online = (online_cnt == len(masters))
+            new_status_src = '/iodd_assets/assets/connected.png' if all_online else '/iodd_assets/assets/disconnected.png'
+            new_master_lbl = f"IO-Link Masters ({online_cnt}/{len(masters)})"
+        else:
+            new_status_src = '/iodd_assets/assets/connected.png' if (modbus_client.master_online or is_sim) else '/iodd_assets/assets/disconnected.png'
+            new_master_lbl = 'I-O Link Master'
+
         if global_status.source != new_status_src:
             global_status.set_source(new_status_src)
+        if master_status_lbl.text != new_master_lbl:
+            master_status_lbl.set_text(new_master_lbl)
             
         def _set_label(key, text):
             el = ui_elements.get(key)

@@ -15,6 +15,7 @@ from shared_state import (
     verify_config_password,
     record_login_failure,
     clear_login_failures,
+    get_total_ports,
 )
 from components import ValveToggle, GaugeSettingsDialog, KeyboardInput
 
@@ -26,8 +27,7 @@ def sensor_page(port_id: str):
     ''')
 
     # Validate port_id strictly (prevents crashes & out-of-range Modbus register calculations)
-    master_type = settings.get("master_type", "NQ-MP8L (8 Ports)")
-    max_ports = 8 if "8" in master_type else 4
+    max_ports = get_total_ports()
     if not port_id.isdigit() or not (1 <= int(port_id) <= max_ports):
         with ui.header().classes('bg-dark text-white items-center q-pa-md shadow-2'):
             ui.button(icon='arrow_back', on_click=lambda: ui.navigate.to('/')).props('flat')

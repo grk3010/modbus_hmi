@@ -17,7 +17,12 @@ from shared_state import (
     set_config_password,
     record_login_failure,
     clear_login_failures,
+    get_configured_masters,
+    normalize_masters,
+    get_total_ports,
+    ports_for_master_type,
 )
+from modbus_client import ModbusClient
 from components import SimulationToggle, HostNetworkToggle, KeyboardInput, NumberInput, IPAddressInput, StorageLocationInput
 from utils import generate_qr_svg
 
@@ -83,86 +88,110 @@ def config_page():
             def get_icon_src(pid):
                 return icon_url_cache.get(pid, "")
 
+            def get_master_icon(mtype):
+                if not mtype:
+                    return ""
+                if "NQ-EP4L" in mtype:
+                    return "/iodd_assets/extracted_NQ-EP4L_EDS_208/NQ-EP4L_EDS_208/Keyence_NQEP4L.ico"
+                if "NQ-MP8L" in mtype:
+                    return "/iodd_assets/extracted_NQ-MP8L_EDS_208/NQ-MP8L_EDS_208/Keyence_NQMP8L.ico"
+                return ""
+
+            master_options = ["NQ-MP8L (8 Ports)", "NQ-EP4L (4 Ports)"]
+            master_status_badges = {}
+
             @ui.refreshable
             def port_mapping_ui():
-                master_type = settings.get("master_type", "NQ-MP8L (8 Ports)")
-                num_ports = 8 if "8" in master_type else 4
-                
-                for i in range(1, num_ports + 1):
-                    # We pass the loop variable through default arg to capture it
-                    def on_setting_change(e, port_num=i):
-                        save_settings()
-                        port_mapping_ui.refresh()
+                masters = get_configured_masters()
+                multi = len(masters) > 1
 
-                    with ui.expansion().classes('w-full bg-dark rounded q-my-sm shadow-2') as exp:
-                        with exp.add_slot('header'):
-                            with ui.row().classes('w-full items-center justify-between no-wrap'):
-                                with ui.row().classes('items-center gap-4'):
-                                    ui.label(f"Port {i}").classes('text-bold text-h6 w-16')
-                                    
-                                    img = ui.image().classes('w-10 h-10 object-contain bg-white rounded shadow-sm')
-                                    img.bind_source_from(settings, str(i), backward=get_icon_src)
-                                    img.bind_visibility_from(settings, str(i), backward=lambda pid: bool(get_icon_src(pid)))
-                                    
-                                    sensor_type_label = ui.label().classes('text-subtitle1 text-grey-4')
-                                    sensor_type_label.bind_text_from(settings, str(i), backward=lambda type_str: type_str if type_str else "Empty")
-                                
-                                name_label = ui.label().classes('text-subtitle1 font-bold')
-                                name_label.bind_text_from(settings, f"{i}_name")
+                for m in masters:
+                    m_start = m["start_port"]
+                    m_end = m_start + m["ports"] - 1
+                    with ui.row().classes('w-full items-center justify-between q-mt-sm q-mb-xs px-1'):
+                        ui.label(f"Master {m['id']} — {m['ip']} ({m['type']})").classes('text-sm font-bold text-primary')
+                        ui.label(f"Ports {m_start}–{m_end}").classes('text-xs text-grey-4 font-mono')
 
-                        with ui.column().classes('w-full q-pa-md q-gutter-md'):
-                            with ui.row().classes('w-full items-center gap-4'):
-                                select = ui.select(available_sensors, value=settings.get(str(i), ""), label="Sensor Type").classes('w-64')
-                                select.bind_value(settings, str(i))
-                                select.on('update:model-value', on_setting_change)
-                                
-                                name_input = KeyboardInput(label="Sensor Name", placeholder="e.g. Main Line Air").classes('w-64')
-                                name_input.bind_value(settings, f"{i}_name")
-                                # Explicitly bind to 'blur' or 'keyup.enter' to save without refreshing on every stroke
-                                name_input.on('blur', save_settings)
-                                name_input.on('keyup.enter', save_settings)
+                    for local_port in range(1, m["ports"] + 1):
+                        i = m_start + local_port - 1
+                        addr_default, len_default = ModbusClient.get_modbus_layout(m["type"], local_port)
 
-                            with ui.row().classes('w-full items-center gap-4'):
-                                addr_input = NumberInput(label="Modbus Address", value=settings.get(f"{i}_modbus_address", (i-1)*50), format="%d").classes('w-32')
-                                addr_input.bind_value(settings, f"{i}_modbus_address").on('update:model-value', save_settings)
-                                
-                                len_input = NumberInput(label="Modbus Length", value=settings.get(f"{i}_modbus_length", 50), format="%d").classes('w-32')
-                                len_input.bind_value(settings, f"{i}_modbus_length").on('update:model-value', save_settings)
+                        def on_setting_change(e, port_num=i):
+                            save_settings()
+                            port_mapping_ui.refresh()
 
-                            def detect_native_units(pid):
-                                units = {"pres": None, "flow": None, "temp": None}
-                                if not pid: return units
-                                smap = sensor_parser.get_sensor_map(pid)
-                                for var in smap.values():
-                                    u = var.get("native_unit")
-                                    name = var.get("display_name", "").lower()
-                                    if u:
-                                        if "pressure" in name: units["pres"] = u
-                                        elif "flow" in name: units["flow"] = u
-                                        elif "temp" in name: units["temp"] = u
-                                return units
+                        with ui.expansion().classes('w-full bg-dark rounded q-my-sm shadow-2') as exp:
+                            with exp.add_slot('header'):
+                                with ui.row().classes('w-full items-center justify-between no-wrap'):
+                                    with ui.row().classes('items-center gap-4'):
+                                        with ui.column().classes('gap-0 w-20'):
+                                            ui.label(f"Port {i}").classes('text-bold text-h6 leading-tight')
+                                            if multi:
+                                                ui.label(f"M{m['id']}:P{local_port}").classes('text-[11px] text-grey-5 font-mono')
 
-                            with ui.row().classes('w-full items-center gap-4'):
-                                rescale_check = ui.checkbox("Enable Unit Rescaling").bind_value(settings, f"{i}_rescale").on('update:model-value', on_setting_change)
-                                
-                                native = detect_native_units(settings.get(str(i)))
-                                
-                                with ui.row().classes('gap-2').bind_visibility_from(settings, f"{i}_rescale"):
-                                    def setup_unit_select(label, key, native_unit):
-                                        current = settings.get(key)
-                                        if not current and native_unit:
-                                            settings[key] = native_unit
-                                        
-                                        s = ui.select(['kPa', 'MPa', 'psi', 'bar', 'L/min', 'CFM', '°C', '°F'], label=label).classes('w-32')
-                                        s.bind_value(settings, key).on('update:model-value', save_settings)
-                                        if native_unit:
-                                            s.props(f'suffix="({native_unit})"')
-                                            s.tooltip(f"Auto-detected native unit: {native_unit}")
-                                        return s
+                                        img = ui.image().classes('w-10 h-10 object-contain bg-white rounded shadow-sm')
+                                        img.bind_source_from(settings, str(i), backward=get_icon_src)
+                                        img.bind_visibility_from(settings, str(i), backward=lambda pid: bool(get_icon_src(pid)))
 
-                                    setup_unit_select("Scale From (Pres)", f"{i}_scale_from_pres", native["pres"])
-                                    setup_unit_select("Scale From (Flow)", f"{i}_scale_from_flow", native["flow"])
-                                    setup_unit_select("Scale From (Temp)", f"{i}_scale_from_temp", native["temp"])
+                                        sensor_type_label = ui.label().classes('text-subtitle1 text-grey-4')
+                                        sensor_type_label.bind_text_from(settings, str(i), backward=lambda type_str: type_str if type_str else "Empty")
+
+                                    name_label = ui.label().classes('text-subtitle1 font-bold')
+                                    name_label.bind_text_from(settings, f"{i}_name")
+
+                            with ui.column().classes('w-full q-pa-md q-gutter-md'):
+                                with ui.row().classes('w-full items-center gap-4'):
+                                    select = ui.select(available_sensors, value=settings.get(str(i), ""), label="Sensor Type").classes('w-64')
+                                    select.bind_value(settings, str(i))
+                                    select.on('update:model-value', on_setting_change)
+
+                                    name_input = KeyboardInput(label="Sensor Name", placeholder="e.g. Main Line Air").classes('w-64')
+                                    name_input.bind_value(settings, f"{i}_name")
+                                    # Explicitly bind to 'blur' or 'keyup.enter' to save without refreshing on every stroke
+                                    name_input.on('blur', save_settings)
+                                    name_input.on('keyup.enter', save_settings)
+
+                                with ui.row().classes('w-full items-center gap-4'):
+                                    addr_input = NumberInput(label="Modbus Address", value=settings.get(f"{i}_modbus_address", addr_default), format="%d").classes('w-32')
+                                    addr_input.bind_value(settings, f"{i}_modbus_address").on('update:model-value', save_settings)
+
+                                    len_input = NumberInput(label="Modbus Length", value=settings.get(f"{i}_modbus_length", len_default), format="%d").classes('w-32')
+                                    len_input.bind_value(settings, f"{i}_modbus_length").on('update:model-value', save_settings)
+
+                                def detect_native_units(pid):
+                                    units = {"pres": None, "flow": None, "temp": None}
+                                    if not pid: return units
+                                    smap = sensor_parser.get_sensor_map(pid)
+                                    for var in smap.values():
+                                        u = var.get("native_unit")
+                                        name = var.get("display_name", "").lower()
+                                        if u:
+                                            if "pressure" in name: units["pres"] = u
+                                            elif "flow" in name: units["flow"] = u
+                                            elif "temp" in name: units["temp"] = u
+                                    return units
+
+                                with ui.row().classes('w-full items-center gap-4'):
+                                    rescale_check = ui.checkbox("Enable Unit Rescaling").bind_value(settings, f"{i}_rescale").on('update:model-value', on_setting_change)
+
+                                    native = detect_native_units(settings.get(str(i)))
+
+                                    with ui.row().classes('gap-2').bind_visibility_from(settings, f"{i}_rescale"):
+                                        def setup_unit_select(label, key, native_unit):
+                                            current = settings.get(key)
+                                            if not current and native_unit:
+                                                settings[key] = native_unit
+
+                                            s = ui.select(['kPa', 'MPa', 'psi', 'bar', 'L/min', 'CFM', '°C', '°F'], label=label).classes('w-32')
+                                            s.bind_value(settings, key).on('update:model-value', save_settings)
+                                            if native_unit:
+                                                s.props(f'suffix="({native_unit})"')
+                                                s.tooltip(f"Auto-detected native unit: {native_unit}")
+                                            return s
+
+                                        setup_unit_select("Scale From (Pres)", f"{i}_scale_from_pres", native["pres"])
+                                        setup_unit_select("Scale From (Flow)", f"{i}_scale_from_flow", native["flow"])
+                                        setup_unit_select("Scale From (Temp)", f"{i}_scale_from_temp", native["temp"])
 
             ui.separator().classes('w-full q-my-md')
 
@@ -219,9 +248,8 @@ def config_page():
                 host_toggle = HostNetworkToggle(initial_state=settings.get("host_local_network", False), on_change=toggle_local_host)
 
             with ui.row().classes('w-full items-center justify-between'):
-                ip_label = ui.label()
-                ip_label.bind_text_from(settings, 'master_ip', backward=lambda ip: f"Current Master IP: {ip if ip else '127.0.0.1'}")
-                
+                ui.label("IO-Link Masters & Network Discovery").classes('text-subtitle2 text-grey-4')
+
                 def get_network_interfaces():
                     interfaces = []
                     try:
@@ -238,119 +266,261 @@ def config_page():
                         interfaces.append({"iface": "localhost", "ip": "127.0.0.1/8"})
                     return interfaces
 
-                def prompt_scan_network():
-                    interfaces = get_network_interfaces()
-                    options = {iface['ip']: f"{iface['iface']} ({iface['ip']})" for iface in interfaces}
-                    
-                    with ui.dialog() as dialog, ui.card().classes('w-96'):
-                        ui.label("Select Network Interface to Scan").classes('text-h6 font-bold q-mb-md')
-                        selected_iface = ui.select(options, value=list(options.keys())[0], label="Interface").classes('w-full q-mb-md')
-                        
-                        async def perform_scan():
-                            dialog.close()
-                            subnet = selected_iface.value
-                            ui.notify(f"Scanning {subnet} for IO-Link Masters...", type="info")
-                            
-                            import ipaddress
-                            try:
-                                net = ipaddress.IPv4Network(subnet, strict=False)
-                                broadcast_ip = str(net.broadcast_address)
-                            except Exception:
-                                broadcast_ip = "255.255.255.255"
-                                
-                            devices = await modbus_client.scan_cip_network(broadcast_ip=broadcast_ip)
-                            if devices:
-                                dev = devices[0]
-                                settings["master_ip"] = dev["ip"]
-                                
-                                num_ports = 8
-                                if "NQ-EP4" in dev["product_name"]:
-                                    settings["master_type"] = "NQ-EP4L (4 Ports)"
-                                    num_ports = 4
-                                elif "NQ-MP8" in dev["product_name"]:
-                                    settings["master_type"] = "NQ-MP8L (8 Ports)"
-                                    num_ports = 8
+            def refresh_all_master_views():
+                masters_ui.refresh()
+                port_mapping_ui.refresh()
+                slot_mapping_ui.refresh()
+                diag_ui.refresh()
+
+            def prompt_scan_network():
+                interfaces = get_network_interfaces()
+                options = {iface['ip']: f"{iface['iface']} ({iface['ip']})" for iface in interfaces}
+                eth_iface = next((i['ip'] for i in interfaces if 'eth' in i['iface']), None)
+                non_lo = next((i['ip'] for i in interfaces if not i['ip'].startswith('127.')), None)
+                default_scan_iface = eth_iface or non_lo or list(options.keys())[0]
+
+                with ui.dialog() as dialog, ui.card().classes('w-96'):
+                    dialog.on('hide', dialog.delete)
+                    ui.label("Select Network Interface to Scan").classes('text-h6 font-bold q-mb-md')
+                    selected_iface = ui.select(options, value=default_scan_iface, label="Interface").classes('w-full q-mb-md')
+
+                    async def perform_scan():
+                        dialog.close()
+                        subnet = selected_iface.value
+                        ui.notify(f"Scanning {subnet} for IO-Link Masters...", type="info")
+
+                        local_ip = subnet.split("/")[0]
+                        try:
+                            net = ipaddress.IPv4Network(subnet, strict=False)
+                            broadcast_ip = str(net.broadcast_address)
+                        except Exception:
+                            broadcast_ip = "255.255.255.255"
+
+                        devices = await modbus_client.scan_cip_network(broadcast_ip=broadcast_ip, local_ip=local_ip)
+                        if devices:
+                            # Preserve existing configured master order & per-master endianness so Ports 1-4 stay on Master 1
+                            existing_masters = get_configured_masters()
+                            existing_order = [m["ip"] for m in existing_masters]
+                            existing_by_ip = {m["ip"]: m for m in existing_masters}
+                            rank = {ip: idx for idx, ip in enumerate(existing_order)}
+                            ordered_devices = sorted(
+                                devices,
+                                key=lambda d: (0, rank[d["ip"]]) if d["ip"] in rank else (1, ipaddress.IPv4Address(d["ip"])),
+                            )
+
+                            new_masters = []
+                            for dev in ordered_devices:
+                                pname = dev.get("product_name", "")
+                                if "NQ-EP4" in pname:
+                                    mtype = "NQ-EP4L (4 Ports)"
                                 else:
-                                    settings["master_type"] = "NQ-MP8L (8 Ports)"
-                                    
-                                ui.notify(f"Found {dev['product_name']} at {dev['ip']}. Querying ports...", type="info")
-                                
-                                # Query the master for connected sensors
-                                discovered_sensors = await modbus_client.discover_connected_sensors(dev["ip"], num_ports=num_ports)
-                                
-                                sensors_mapped = 0
-                                available = sensor_parser.get_available_sensors()
-                                master_type = settings["master_type"]
-                                
-                                for port, info in discovered_sensors.items():
+                                    mtype = "NQ-MP8L (8 Ports)"
+                                prev = existing_by_ip.get(dev["ip"], {})
+                                new_masters.append({
+                                    "ip": dev["ip"],
+                                    "type": mtype,
+                                    "byte_swap": prev.get("byte_swap", False),
+                                    "word_swap": prev.get("word_swap", False),
+                                })
+
+                            masters = normalize_masters(new_masters)
+                            ui.notify(f"Found {len(masters)} master(s). Querying ports...", type="info")
+
+                            sensors_mapped = 0
+                            available = sensor_parser.get_available_sensors()
+
+                            # Clear old port sensor mappings across discovered total ports before re-populating
+                            for p_clear in range(1, get_total_ports() + 1):
+                                settings[str(p_clear)] = ""
+
+                            for m in masters:
+                                discovered_sensors = await modbus_client.discover_connected_sensors(m["ip"], num_ports=m["ports"])
+                                for local_port in range(1, m["ports"] + 1):
+                                    global_port = m["start_port"] + local_port - 1
+                                    info = discovered_sensors.get(local_port)
+                                    if not info:
+                                        continue
                                     prod_id_str = info.get("product_id_str")
                                     vid = info.get("vendor_id")
                                     did = info.get("device_id")
-                                    
+
                                     mapped_id = None
                                     if prod_id_str and prod_id_str in available:
                                         mapped_id = prod_id_str
                                     else:
                                         mapped_id = sensor_parser.get_product_by_id(vid, did)
-                                        
+
                                     if mapped_id:
-                                        settings[str(port)] = mapped_id
+                                        settings[str(global_port)] = mapped_id
                                         sensors_mapped += 1
-                                        
-                                        # Auto-calculate Modbus address and length from master layout + IODD
                                         s_map = sensor_parser.get_sensor_map(mapped_id)
-                                        from modbus_client import ModbusClient
-                                        addr, length = ModbusClient.get_modbus_layout(master_type, port, s_map)
-                                        settings[f"{port}_modbus_address"] = addr
-                                        settings[f"{port}_modbus_length"] = length
-                                
-                                ui.notify(f"Discovery complete. Auto-mapped {sensors_mapped} sensors.", type="positive")
-                                save_settings()
-                                port_mapping_ui.refresh()
-                            else:
-                                ui.notify("No masters found via auto-discovery.", type="warning")
-                        
-                        with ui.row().classes('w-full justify-end q-mt-md gap-4'):
-                            ui.button("Cancel", on_click=dialog.close).props('flat')
-                            ui.button("Scan", on_click=perform_scan).props('color="primary"')
-                            
-                    dialog.open()
+                                        addr, length = ModbusClient.get_modbus_layout(m["type"], local_port, s_map)
+                                        settings[f"{global_port}_modbus_address"] = addr
+                                        settings[f"{global_port}_modbus_length"] = length
 
-                def prompt_manual_ip():
-                    with ui.dialog() as dialog, ui.card():
-                        ui.label("Enter Master IP Address")
-                        ip_input = ui.input(value=settings.get("master_ip", "192.168.1.100"))
-                        
-                        def set_ip():
-                            settings["master_ip"] = ip_input.value
-                            ui.notify(f"IP Set to {ip_input.value}")
-                            dialog.close()
-                            port_mapping_ui.refresh()
-                        
-                        ui.button("Save", on_click=set_ip)
-                    dialog.open()
+                            ui.notify(
+                                f"Discovery complete: found {len(masters)} master(s), auto-mapped {sensors_mapped} sensor(s).",
+                                type="positive",
+                            )
+                            save_settings()
+                            refresh_all_master_views()
+                        else:
+                            ui.notify("No masters found via auto-discovery.", type="warning")
 
-                with ui.row():
-                    ui.button(icon='search', on_click=prompt_scan_network).props('flat round')
-                    ui.button(icon='edit', on_click=prompt_manual_ip).props('flat round')
+                    with ui.row().classes('w-full justify-end q-mt-md gap-4'):
+                        ui.button("Cancel", on_click=dialog.close).props('flat')
+                        ui.button("Scan", on_click=perform_scan).props('color="primary"')
 
-            master_options = ["NQ-MP8L (8 Ports)", "NQ-EP4L (4 Ports)"]
-            
-            def get_master_icon(mtype):
-                if not mtype:
-                    return ""
-                if "NQ-EP4L" in mtype:
-                    return "/iodd_assets/extracted_NQ-EP4L_EDS_208/NQ-EP4L_EDS_208/Keyence_NQEP4L.ico"
-                if "NQ-MP8L" in mtype:
-                    return "/iodd_assets/extracted_NQ-MP8L_EDS_208/NQ-MP8L_EDS_208/Keyence_NQMP8L.ico"
-                return ""
+                dialog.open()
 
-            with ui.row().classes('items-center gap-4'):
-                master_img = ui.image().classes('w-12 h-12 object-contain bg-white rounded shadow-sm')
-                master_img.bind_source_from(settings, "master_type", backward=get_master_icon)
-                
-                master_select = ui.select(master_options, value=settings.get("master_type", "NQ-MP8L (8 Ports)"), label="Master Type", on_change=port_mapping_ui.refresh)
-                master_select.bind_value(settings, "master_type")
+            def prompt_add_master():
+                host_prefix = ".".join((settings.get("host_ip", "172.16.10.1") or "172.16.10.1").split(".")[:3]) + "."
+                with ui.dialog() as dialog, ui.card().classes('w-96'):
+                    dialog.on('hide', dialog.delete)
+                    ui.label("Add IO-Link Master").classes('text-h6 font-bold q-mb-sm')
+                    ip_input = IPAddressInput(label="Master IP Address", value=host_prefix).classes('w-full')
+                    type_select = ui.select(master_options, value="NQ-EP4L (4 Ports)", label="Master Type").classes('w-full q-mt-sm')
+
+                    def do_add():
+                        new_ip = (ip_input.value or "").strip()
+                        try:
+                            ipaddress.IPv4Address(new_ip)
+                        except ValueError:
+                            ui.notify(f"Invalid IPv4 address: '{new_ip}'", type="negative")
+                            return
+                        masters = list(get_configured_masters())
+                        if any(m["ip"] == new_ip for m in masters):
+                            ui.notify(f"Master {new_ip} is already configured.", type="warning")
+                            return
+                        mtype = type_select.value or "NQ-EP4L (4 Ports)"
+                        masters.append({"ip": new_ip, "type": mtype})
+                        normalized = normalize_masters(masters)
+                        added = normalized[-1]
+                        for lp in range(1, added["ports"] + 1):
+                            gp = added["start_port"] + lp - 1
+                            addr, length = ModbusClient.get_modbus_layout(added["type"], lp)
+                            settings.setdefault(f"{gp}_modbus_address", addr)
+                            settings.setdefault(f"{gp}_modbus_length", length)
+                        save_settings()
+                        dialog.close()
+                        refresh_all_master_views()
+
+                    with ui.row().classes('w-full justify-end q-mt-md gap-2'):
+                        ui.button("Cancel", on_click=dialog.close).props('flat')
+                        ui.button("Add Master", on_click=do_add).props('color="primary"')
+                dialog.open()
+
+            def prompt_edit_master_ip(master_idx: int, current_ip: str):
+                with ui.dialog() as dialog, ui.card().classes('w-96'):
+                    dialog.on('hide', dialog.delete)
+                    ui.label(f"Edit Master {master_idx + 1} IP Address").classes('text-h6 font-bold q-mb-sm')
+                    ip_input = IPAddressInput(label="Master IP Address", value=current_ip).classes('w-full')
+
+                    def set_ip():
+                        new_ip = (ip_input.value or "").strip()
+                        try:
+                            ipaddress.IPv4Address(new_ip)
+                        except ValueError:
+                            ui.notify(f"Invalid IPv4 address: '{new_ip}'", type="negative")
+                            return
+                        masters = list(get_configured_masters())
+                        masters[master_idx] = {**masters[master_idx], "ip": new_ip}
+                        normalize_masters(masters)
+                        save_settings()
+                        dialog.close()
+                        refresh_all_master_views()
+
+                    with ui.row().classes('w-full justify-end q-mt-md gap-2'):
+                        ui.button("Cancel", on_click=dialog.close).props('flat')
+                        ui.button("Save", on_click=set_ip).props('color="primary"')
+                dialog.open()
+
+            @ui.refreshable
+            def masters_ui():
+                master_status_badges.clear()
+                masters = get_configured_masters()
+
+                with ui.row().classes('w-full items-center justify-between q-mb-xs'):
+                    ui.label(f"Configured Masters ({len(masters)})").classes('text-subtitle1 font-bold')
+                    with ui.row().classes('gap-1'):
+                        ui.button("Scan Network", icon='search', on_click=prompt_scan_network).props('flat dense color=primary')
+                        ui.button("Add Master", icon='add', on_click=prompt_add_master).props('flat dense color=secondary')
+
+                for idx, m in enumerate(masters):
+                    m_ip = m["ip"]
+                    m_type = m["type"]
+                    m_start = m["start_port"]
+                    m_end = m_start + m["ports"] - 1
+                    is_online = modbus_client.master_status.get(m_ip, False)
+
+                    def on_type_change(e, m_idx=idx):
+                        cur = list(get_configured_masters())
+                        cur[m_idx] = {**cur[m_idx], "type": e.value}
+                        normalize_masters(cur)
+                        save_settings()
+                        refresh_all_master_views()
+
+                    def remove_master(m_idx=idx):
+                        cur = list(get_configured_masters())
+                        if len(cur) <= 1:
+                            return
+                        cur.pop(m_idx)
+                        normalize_masters(cur)
+                        save_settings()
+                        refresh_all_master_views()
+
+                    def on_swap_change(field, val, m_idx=idx):
+                        cur = list(get_configured_masters())
+                        cur[m_idx] = {**cur[m_idx], field: bool(val)}
+                        normalize_masters(cur)
+                        save_settings()
+
+                    with ui.column().classes('w-full bg-black/30 rounded border border-gray-700 q-pa-sm q-my-xs gap-2'):
+                        with ui.row().classes('w-full items-center justify-between gap-2'):
+                            with ui.row().classes('items-center gap-3'):
+                                icon_src = get_master_icon(m_type)
+                                if icon_src:
+                                    ui.image(icon_src).classes('w-10 h-10 object-contain bg-white rounded shadow-sm')
+                                with ui.column().classes('gap-0'):
+                                    with ui.row().classes('items-center gap-2'):
+                                        ui.label(f"Master {m['id']}: {m_ip}").classes('font-bold font-mono text-sm')
+                                        badge = ui.label("ONLINE" if is_online else "OFFLINE").classes(
+                                            f"text-[10px] px-1.5 py-0.5 rounded font-bold {'bg-green-900/60 text-green-300' if is_online else 'bg-red-900/60 text-red-300'}"
+                                        )
+                                        master_status_badges[m_ip] = badge
+                                    ui.label(f"Logical Ports {m_start}–{m_end}").classes('text-xs text-grey-4')
+
+                            with ui.row().classes('items-center gap-2'):
+                                ui.select(master_options, value=m_type, label="Master Type", on_change=on_type_change).props('dense outlined').classes('w-48')
+                                ui.button(icon='edit', on_click=lambda i_idx=idx, ip=m_ip: prompt_edit_master_ip(i_idx, ip)).props('flat round size=sm')
+                                if len(masters) > 1:
+                                    ui.button(icon='delete', on_click=remove_master).props('flat round size=sm color=negative')
+
+                        with ui.row().classes('items-center gap-4 pl-1'):
+                            ui.checkbox(
+                                "Byte Swap",
+                                value=bool(m.get("byte_swap", False)),
+                                on_change=lambda e, m_idx=idx: on_swap_change("byte_swap", e.value, m_idx),
+                            ).props('dense').classes('text-xs text-grey-3')
+                            ui.checkbox(
+                                "Word Swap",
+                                value=bool(m.get("word_swap", False)),
+                                on_change=lambda e, m_idx=idx: on_swap_change("word_swap", e.value, m_idx),
+                            ).props('dense').classes('text-xs text-grey-3')
+
+            masters_ui()
+
+            def _refresh_master_badges():
+                for ip, badge in list(master_status_badges.items()):
+                    online = modbus_client.master_status.get(ip, False)
+                    target_txt = "ONLINE" if online else "OFFLINE"
+                    if badge.text != target_txt:
+                        badge.set_text(target_txt)
+                        badge.classes(
+                            replace=f"text-[10px] px-1.5 py-0.5 rounded font-bold {'bg-green-900/60 text-green-300' if online else 'bg-red-900/60 text-red-300'}"
+                        )
+
+            ui.timer(1.5, _refresh_master_badges)
                 
             with ui.row().classes('items-center gap-4 q-mt-sm'):
                 temp_u = ui.select(['°C', '°F'], value=settings.get("global_temp_unit", "°C"), label="Global Temp Unit", on_change=port_mapping_ui.refresh).classes('w-32')
@@ -390,21 +560,25 @@ def config_page():
 
             with ui.expansion('Dashboard Slot Mapping', icon='dashboard').classes('w-full bg-dark rounded q-my-sm'):
                 ui.label("Manually assign physical ports to dashboard locations:").classes('text-xs text-grey-4 mb-2')
-                
-                port_options = {"Auto": "Auto Tracking"}
-                for p_idx in range(1, 9):
-                    port_options[str(p_idx)] = f"Port {p_idx}"
-                
-                slots = [
-                    ("slot_gp1", "Wet Air (GP-M)"),
-                    ("slot_gp2", "Dry Air (GP-M)"),
-                    ("slot_mp1", "Outlet 1 (MP-F)"),
-                    ("slot_mp2", "Outlet 2 (MP-F)"),
-                    ("slot_mp3", "Outlet 3 (MP-F)"),
-                ]
-                
-                for key, label in slots:
-                    ui.select(port_options, value=settings.get(key, "Auto"), label=label).classes('w-full').bind_value(settings, key).on('update:model-value', save_settings)
+
+                @ui.refreshable
+                def slot_mapping_ui():
+                    port_options = {"Auto": "Auto Tracking"}
+                    for p_idx in range(1, max(8, get_total_ports()) + 1):
+                        port_options[str(p_idx)] = f"Port {p_idx}"
+
+                    slots = [
+                        ("slot_gp1", "Wet Air (GP-M)"),
+                        ("slot_gp2", "Dry Air (GP-M)"),
+                        ("slot_mp1", "Outlet 1 (MP-F)"),
+                        ("slot_mp2", "Outlet 2 (MP-F)"),
+                        ("slot_mp3", "Outlet 3 (MP-F)"),
+                    ]
+
+                    for key, label in slots:
+                        ui.select(port_options, value=settings.get(key, "Auto"), label=label).classes('w-full').bind_value(settings, key).on('update:model-value', save_settings)
+
+                slot_mapping_ui()
 
             with ui.expansion('Data Logging Settings', icon='save').classes('w-full bg-dark rounded q-my-sm'):
                 ui.checkbox("Enable Local Logging").bind_value(settings, "enable_logging").on('update:model-value', save_settings)
@@ -471,23 +645,28 @@ def config_page():
 
             with ui.expansion('Raw Data Diagnostic', icon='query_stats').classes('w-full bg-dark rounded q-my-sm') as diag_exp:
                 ui.label("Latest raw registers (Hex):").classes('text-xs text-grey-4 mb-2')
-                
-                # Update loop for raw data (runs only while expansion is open, with diff-checking)
+
                 raw_labels = {}
-                for p_idx in range(1, 9):
-                    with ui.row().classes('w-full items-center gap-2 no-wrap'):
-                        ui.label(f"P{p_idx}:").classes('text-bold w-6 text-xs')
-                        raw_labels[p_idx] = ui.label("[]").classes('font-mono text-xs truncate flex-1 overflow-hidden')
-                
+
+                @ui.refreshable
+                def diag_ui():
+                    raw_labels.clear()
+                    for p_idx in range(1, max(8, get_total_ports()) + 1):
+                        with ui.row().classes('w-full items-center gap-2 no-wrap'):
+                            ui.label(f"P{p_idx}:").classes('text-bold w-8 text-xs')
+                            raw_labels[p_idx] = ui.label("[]").classes('font-mono text-xs truncate flex-1 overflow-hidden')
+
+                diag_ui()
+
                 def update_diagnostics():
                     if not diag_exp.value:
                         return
-                    for p_idx, label in raw_labels.items():
+                    for p_idx, label in list(raw_labels.items()):
                         regs = modbus_client.port_raw_data.get(p_idx, [])
                         new_txt = (" ".join([f"{r:04X}" for r in regs[:6]]) + ("..." if len(regs) > 6 else "")) if regs else "No data"
                         if label.text != new_txt:
                             label.set_text(new_txt)
-                
+
                 ui.timer(1.0, update_diagnostics)
 
             with ui.expansion('System Updates', icon='system_update').classes('w-full bg-dark rounded q-my-sm'):

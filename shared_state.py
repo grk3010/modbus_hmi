@@ -178,6 +178,86 @@ def load_settings():
     if db_path:
         data_logger.update_db_path(db_path, migrate=False)
 
+    # Ensure multi-master configuration structure is normalized
+    normalize_masters()
+
+
+def ports_for_master_type(master_type: str) -> int:
+    """Returns physical port count (4 or 8) for a Keyence IO-Link master type string."""
+    mtype = str(master_type or "")
+    if "4" in mtype or "NQ-EP4" in mtype:
+        return 4
+    return 8
+
+
+def normalize_masters(masters_list: list | None = None) -> list[dict]:
+    """
+    Normalizes configured IO-Link masters into a sequential, non-overlapping list
+    and keeps legacy `master_ip`/`master_type` and port keys synchronized.
+    """
+    raw_list = settings.get("masters") if masters_list is None else masters_list
+    if not isinstance(raw_list, list) or not raw_list:
+        raw_list = [{
+            "ip": settings.get("master_ip", "127.0.0.1") or "127.0.0.1",
+            "type": settings.get("master_type", "NQ-MP8L (8 Ports)") or "NQ-MP8L (8 Ports)",
+            "byte_swap": bool(settings.get("byte_swap", False)),
+            "word_swap": bool(settings.get("word_swap", False)),
+        }]
+
+    normalized = []
+    cursor = 1
+    for idx, entry in enumerate(raw_list, start=1):
+        if not isinstance(entry, dict):
+            continue
+        ip_str = str(entry.get("ip") or "127.0.0.1").strip() or "127.0.0.1"
+        mtype = str(entry.get("type") or "NQ-MP8L (8 Ports)").strip() or "NQ-MP8L (8 Ports)"
+        num_ports = ports_for_master_type(mtype)
+        normalized.append({
+            "id": len(normalized) + 1,
+            "ip": ip_str,
+            "type": mtype,
+            "ports": num_ports,
+            "start_port": cursor,
+            "byte_swap": bool(entry.get("byte_swap", False)),
+            "word_swap": bool(entry.get("word_swap", False)),
+        })
+        cursor += num_ports
+
+    if not normalized:
+        return normalize_masters([{
+            "ip": "127.0.0.1",
+            "type": "NQ-MP8L (8 Ports)",
+        }])
+
+    settings["masters"] = normalized
+    settings["master_ip"] = normalized[0]["ip"]
+    settings["master_type"] = normalized[0]["type"]
+
+    total_ports = cursor - 1
+    for p in range(1, total_ports + 1):
+        settings.setdefault(str(p), "")
+
+    return normalized
+
+
+def get_configured_masters() -> list[dict]:
+    """Returns the normalized list of configured IO-Link masters."""
+    return normalize_masters()
+
+
+def get_total_ports() -> int:
+    """Returns total logical ports across all configured masters (minimum 4)."""
+    return max(4, sum(m["ports"] for m in get_configured_masters()))
+
+
+def resolve_port_master(global_port: int) -> tuple[dict | None, int]:
+    """Resolves a logical global port (1..N) to (master_dict, local_port 1..4/8)."""
+    for m in get_configured_masters():
+        start = m["start_port"]
+        if start <= global_port < start + m["ports"]:
+            return m, (global_port - start + 1)
+    return None, 0
+
 
 load_settings()
 
