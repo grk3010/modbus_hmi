@@ -91,74 +91,80 @@ def index():
         # Container
         with ui.element('div').classes('desktop-view relative w-full max-w-[1400px] shadow-2xl rounded-xl overflow-hidden bg-black/50 border border-gray-800'):
             # Background
-            ui.image('/iodd_assets/assets/compressor_dashboard.png').classes('w-full h-auto block opacity-90')
+            ui.image('/iodd_assets/assets/compressor_dashboard.png?v=2').classes('w-full h-auto block opacity-90')
             
             # Interactive Zones
-            # 1. Compressor
-            ui.element('div').classes('absolute compressor-zone z-10').style('top: 15%; left: 3%; width: 28%; height: 70%;').on('click', lambda: ui.navigate.to('/compressor'))
+            # 1. Compressor (GA 15 VSDs)
+            ui.element('div').classes('absolute compressor-zone z-10').style('top: 19%; left: 3%; width: 22.5%; height: 74%;').on('click', lambda: ui.navigate.to('/compressor'))
             
-            # Compressor Status Tooltip
-            with ui.element('div').classes('absolute flex items-center gap-2 live-badge z-20').style('top: 25%; left: 8%;'):
-                ui.icon('power', color='green').classes('text-xl')
-                ui_elements['comp_status'] = ui.label('Ready')
+            # Compressor Status Tooltip (centered cleanly above the GA 15 VSDs cabinet)
+            with ui.element('div').classes('absolute z-20').style('top: 11%; left: 14.3%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex items-center gap-2 live-badge whitespace-nowrap'):
+                    ui.icon('power', color='green').classes('text-xl')
+                    ui_elements['comp_status'] = ui.label('Ready')
 
-            # 2. GP-M010T #1 (Wet Tank Out)
-            with ui.element('div').classes('absolute flex flex-col items-center interactive-element z-20 cursor-pointer').style('top: 18%; left: 47%;').on('click', lambda: ui.navigate.to(f'/sensor/{gp1}')):
-                ui.label(settings.get(f"{gp1}_name") or 'Wet Air').classes('text-white font-bold select-none drop-shadow-md q-mb-xs')
-                with ui.element('div').classes('relative'):
-                    ui.image(gp_pic).classes('w-20 h-auto filter opacity-50 rounded-xl bg-white/10 p-2 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
-                    with ui.element('div').classes('red-x-container') as x:
-                        ui_elements['gp1_x'] = x
-                        ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
-                with ui.row().classes('live-badge q-mt-sm whitespace-nowrap'):
-                    ui_elements['gp1_val'] = ui.label('---')
+            # 2. GP-M010T #1 (Wet Tank Out -> FX 61N Dryer)
+            with ui.element('div').classes('absolute z-20').style('top: 29%; left: 50%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex flex-col items-center interactive-element cursor-pointer').on('click', lambda: ui.navigate.to(f'/sensor/{gp1}')):
+                    ui.label(settings.get(f"{gp1}_name") or 'Wet Air').classes('text-white text-sm font-bold select-none drop-shadow-md q-mb-xs whitespace-nowrap')
+                    with ui.element('div').classes('relative'):
+                        ui.image(gp_pic).classes('w-16 h-auto filter opacity-50 rounded-xl bg-white/10 p-1.5 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
+                        with ui.element('div').classes('red-x-container') as x:
+                            ui_elements['gp1_x'] = x
+                            ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
+                    with ui.row().classes('live-badge q-mt-xs whitespace-nowrap'):
+                        ui_elements['gp1_val'] = ui.label('---')
             
-            # 3. GP-M010T #2 (Dry Tank In)
-            with ui.element('div').classes('absolute flex flex-col items-center interactive-element z-20 cursor-pointer').style('top: 61%; left: 65%;').on('click', lambda: ui.navigate.to(f'/sensor/{gp2}')):
-                ui.label(settings.get(f"{gp2}_name") or 'Dry Air').classes('text-white font-bold select-none drop-shadow-md q-mb-xs')
-                with ui.element('div').classes('relative'):
-                    ui.image(gp_pic).classes('w-20 h-auto filter opacity-50 rounded-xl bg-white/10 p-2 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
-                    with ui.element('div').classes('red-x-container') as x:
-                        ui_elements['gp2_x'] = x
-                        ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
-                with ui.row().classes('live-badge q-mt-sm whitespace-nowrap'):
-                    ui_elements['gp2_val'] = ui.label('---')
+            # 3. GP-M010T #2 (FX 61N Dryer Out -> Dry Tank)
+            with ui.element('div').classes('absolute z-20').style('top: 76%; left: 67.5%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex flex-col items-center interactive-element cursor-pointer').on('click', lambda: ui.navigate.to(f'/sensor/{gp2}')):
+                    ui.label(settings.get(f"{gp2}_name") or 'Dry Air').classes('text-white text-sm font-bold select-none drop-shadow-md q-mb-xs whitespace-nowrap')
+                    with ui.element('div').classes('relative'):
+                        ui.image(gp_pic).classes('w-16 h-auto filter opacity-50 rounded-xl bg-white/10 p-1.5 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
+                        with ui.element('div').classes('red-x-container') as x:
+                            ui_elements['gp2_x'] = x
+                            ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
+                    with ui.row().classes('live-badge q-mt-xs whitespace-nowrap'):
+                        ui_elements['gp2_val'] = ui.label('---')
 
-            # 4. MP-FN80 #1 (Outlet 1)
-            with ui.element('div').classes('absolute flex flex-col items-center interactive-element z-20 cursor-pointer').style('top: 18%; left: 92%;').on('click', lambda: ui.navigate.to(f'/sensor/{mp1}')):
-                ui.label(settings.get(f"{mp1}_name") or 'Outlet 1').classes('text-white font-bold select-none drop-shadow-md q-mb-xs')
-                with ui.element('div').classes('relative'):
-                    ui.image(mp_pic).classes('w-16 h-auto filter opacity-50 rounded-xl bg-white/10 p-2 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
-                    with ui.element('div').classes('red-x-container') as x:
-                        ui_elements['mp1_x'] = x
-                        ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
-                with ui.column().classes('live-badge q-mt-sm items-center gap-0'):
-                    ui_elements['mp1_flow'] = ui.label('---')
-                    ui_elements['mp1_pres'] = ui.label('---')
+            # 4. MP-FN80 #1 (Outlet 1 - Top Dry Tank Pipe)
+            with ui.element('div').classes('absolute z-20').style('top: 19.8%; left: 91.4%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex flex-col items-center interactive-element cursor-pointer').on('click', lambda: ui.navigate.to(f'/sensor/{mp1}')):
+                    ui.label(settings.get(f"{mp1}_name") or 'Outlet 1').classes('text-white text-sm font-bold select-none drop-shadow-md q-mb-xs whitespace-nowrap')
+                    with ui.element('div').classes('relative'):
+                        ui.image(mp_pic).classes('w-14 h-auto filter opacity-50 rounded-xl bg-white/10 p-1.5 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
+                        with ui.element('div').classes('red-x-container') as x:
+                            ui_elements['mp1_x'] = x
+                            ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
+                    with ui.column().classes('live-badge q-mt-xs items-center gap-0 leading-tight whitespace-nowrap'):
+                        ui_elements['mp1_flow'] = ui.label('---')
+                        ui_elements['mp1_pres'] = ui.label('---')
 
-            # 5. MP-FN80 #2 (Outlet 2)
-            with ui.element('div').classes('absolute flex flex-col items-center interactive-element z-20 cursor-pointer').style('top: 43%; left: 92%;').on('click', lambda: ui.navigate.to(f'/sensor/{mp2}')):
-                ui.label(settings.get(f"{mp2}_name") or 'Outlet 2').classes('text-white font-bold select-none drop-shadow-md q-mb-xs')
-                with ui.element('div').classes('relative'):
-                    ui.image(mp_pic).classes('w-16 h-auto filter opacity-50 rounded-xl bg-white/10 p-2 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
-                    with ui.element('div').classes('red-x-container') as x:
-                        ui_elements['mp2_x'] = x
-                        ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
-                with ui.column().classes('live-badge q-mt-sm items-center gap-0'):
-                    ui_elements['mp2_flow'] = ui.label('---')
-                    ui_elements['mp2_pres'] = ui.label('---')
+            # 5. MP-FN80 #2 (Outlet 2 - Middle Dry Tank Pipe)
+            with ui.element('div').classes('absolute z-20').style('top: 49.8%; left: 91.4%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex flex-col items-center interactive-element cursor-pointer').on('click', lambda: ui.navigate.to(f'/sensor/{mp2}')):
+                    ui.label(settings.get(f"{mp2}_name") or 'Outlet 2').classes('text-white text-sm font-bold select-none drop-shadow-md q-mb-xs whitespace-nowrap')
+                    with ui.element('div').classes('relative'):
+                        ui.image(mp_pic).classes('w-14 h-auto filter opacity-50 rounded-xl bg-white/10 p-1.5 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
+                        with ui.element('div').classes('red-x-container') as x:
+                            ui_elements['mp2_x'] = x
+                            ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
+                    with ui.column().classes('live-badge q-mt-xs items-center gap-0 leading-tight whitespace-nowrap'):
+                        ui_elements['mp2_flow'] = ui.label('---')
+                        ui_elements['mp2_pres'] = ui.label('---')
 
-            # 6. MP-FN80 #3 (Outlet 3)
-            with ui.element('div').classes('absolute flex flex-col items-center interactive-element z-20 cursor-pointer').style('top: 65%; left: 92%;').on('click', lambda: ui.navigate.to(f'/sensor/{mp3}')):
-                ui.label(settings.get(f"{mp3}_name") or 'Outlet 3').classes('text-white font-bold select-none drop-shadow-md q-mb-xs')
-                with ui.element('div').classes('relative'):
-                    ui.image(mp_pic).classes('w-16 h-auto filter opacity-50 rounded-xl bg-white/10 p-2 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
-                    with ui.element('div').classes('red-x-container') as x:
-                        ui_elements['mp3_x'] = x
-                        ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
-                with ui.column().classes('live-badge q-mt-sm items-center gap-0'):
-                    ui_elements['mp3_flow'] = ui.label('---')
-                    ui_elements['mp3_pres'] = ui.label('---')
+            # 6. MP-FN80 #3 (Outlet 3 - Bottom Dry Tank Pipe)
+            with ui.element('div').classes('absolute z-20').style('top: 79.8%; left: 91.4%; transform: translate(-50%, -50%);'):
+                with ui.element('div').classes('flex flex-col items-center interactive-element cursor-pointer').on('click', lambda: ui.navigate.to(f'/sensor/{mp3}')):
+                    ui.label(settings.get(f"{mp3}_name") or 'Outlet 3').classes('text-white text-sm font-bold select-none drop-shadow-md q-mb-xs whitespace-nowrap')
+                    with ui.element('div').classes('relative'):
+                        ui.image(mp_pic).classes('w-14 h-auto filter opacity-50 rounded-xl bg-white/10 p-1.5 drop-shadow hover:brightness-125 hover:opacity-100 transition-all')
+                        with ui.element('div').classes('red-x-container') as x:
+                            ui_elements['mp3_x'] = x
+                            ui.html('<svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="10" y1="10" x2="90" y2="90" stroke="red" stroke-width="4"/><line x1="90" y1="10" x2="10" y2="90" stroke="red" stroke-width="4"/></svg>')
+                    with ui.column().classes('live-badge q-mt-xs items-center gap-0 leading-tight whitespace-nowrap'):
+                        ui_elements['mp3_flow'] = ui.label('---')
+                        ui_elements['mp3_pres'] = ui.label('---')
         
         # --- MOBILE VIEW (Hidden on Desktop) ---
         with ui.column().classes('mobile-view w-full gap-4'):
