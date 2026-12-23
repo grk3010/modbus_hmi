@@ -10,6 +10,7 @@ from scripts.parsing.sensor_parser import SensorParser
 from modbus_client import ModbusClient
 from opcua_client import OpcUaClient
 from data_logger import DataLogger
+from flow_scaling import convert_flow_total_units
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(PROJECT_ROOT, "hmi_settings.json")
@@ -279,6 +280,16 @@ def get_effective_units(port_num):
     return temp_unit, pres_unit, flow_unit
 
 def apply_unit_scaling(val, v_type, port_num):
+    # Total flow is a volume. Convert L/ft³/gal independently of the rate-unit path.
+    if v_type == 'flow_total':
+        _, _, flow_u = get_effective_units(port_num)
+        return convert_flow_total_units(
+            val,
+            rescale=bool(settings.get(f"{port_num}_rescale", False)),
+            scale_from=settings.get(f"{port_num}_scale_from_flow_total", ""),
+            flow_unit=flow_u,
+        )
+
     if not settings.get(f"{port_num}_rescale", False):
         return val
         
@@ -287,7 +298,7 @@ def apply_unit_scaling(val, v_type, port_num):
     
     if v_type == 'temp': target_u = temp_u
     elif v_type == 'pres': target_u = pres_u
-    elif v_type in ['flow', 'flow_total']: target_u = flow_u
+    elif v_type == 'flow': target_u = flow_u
     else: return val
 
     if not start_u or not target_u or start_u == target_u:
@@ -308,7 +319,7 @@ def apply_unit_scaling(val, v_type, port_num):
         elif target_u == 'bar': return kpa / 100
         return kpa
 
-    if v_type == 'flow' or v_type == 'flow_total':
+    if v_type == 'flow':
         lpm = val
         if start_u == 'CFM': lpm = val * 28.3168
         

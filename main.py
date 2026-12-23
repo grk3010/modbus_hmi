@@ -11,6 +11,7 @@ from shared_state import (
     IODD_DIR,
     get_or_create_storage_secret,
 )
+from flow_scaling import simulate_raw_flow_total
 import pages.dashboard
 import pages.sensor
 import pages.charts
@@ -118,7 +119,7 @@ async def data_logging_loop():
                         if "MP-F" in product_id:
                             data_to_log = {
                                 '1FlowInst': random.uniform(10, 500) * 10,
-                                '1FlowTotal': random.uniform(100, 5000),
+                                '1FlowTotal': simulate_raw_flow_total(random.uniform(100, 5000)),
                                 '1Pressure': random.uniform(50, 800),
                                 '1Temperature': random.uniform(200, 800),
                                 '1Humidity': random.uniform(300, 700)

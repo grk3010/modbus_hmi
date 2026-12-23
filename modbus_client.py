@@ -3,6 +3,14 @@ import logging
 from pymodbus.client import AsyncModbusTcpClient
 import struct
 from pycomm3 import CIPDriver, Services
+import time
+
+from flow_scaling import (
+    DEFAULT_ACCUM_FLOW_RESO_FACTOR,
+    ISDU_ACCUM_FLOW_RESO_INDEX,
+    accum_resolution_factor,
+    parse_isdu_uint8,
+)
 
 logging.basicConfig(level=logging.ERROR)
 logger = logging.getLogger(__name__)
@@ -47,6 +55,10 @@ class ModbusClient:
         self._layout_cache = {}
         # Serialize concurrent Modbus TCP read/write transactions on shared client
         self._io_lock = asyncio.Lock()
+        # Cached MP-F accumulated-flow resolution (ISDU index 2009) per global port
+        self._accum_reso_factor = {}
+        self._accum_reso_updated = {}
+        self._accum_reso_ttl_s = 30.0
 
     def _ensure_port_slot(self, port_num: int):
         if port_num not in self.port_data:
@@ -58,6 +70,91 @@ class ModbusClient:
 
     def clear_layout_cache(self):
         self._layout_cache.clear()
+
+    def get_accum_flow_resolution(self, port_num: int) -> float:
+        """Return the cached index-2009 multiplier, or the IODD default 0.001."""
+        try:
+            port = int(port_num)
+        except (TypeError, ValueError):
+            return DEFAULT_ACCUM_FLOW_RESO_FACTOR
+        return float(self._accum_reso_factor.get(port, DEFAULT_ACCUM_FLOW_RESO_FACTOR))
+
+    def _resolve_master_for_port(self, port_num: int, hmi_settings: dict | None = None):
+        if port_num in self.port_to_master:
+            return self.port_to_master[port_num]
+        settings_obj = hmi_settings or {}
+        for master in self._extract_masters(settings_obj):
+            start = master["start_port"]
+            if start <= port_num < start + master["ports"]:
+                return master["ip"], (port_num - start + 1)
+        return self.host, port_num
+
+    async def refresh_accum_flow_resolutions(self, hmi_settings: dict):
+        """
+        Refresh cached MP-F accumulated-flow resolution from ISDU index 2009.
+        Falls back to the IODD default (0.001) when CIP/ISDU is unavailable.
+        """
+        now = time.monotonic()
+        ports_to_read = []
+        for port_str, product_id in list(hmi_settings.items()):
+            if not str(port_str).isdigit() or not product_id or "MP-F" not in str(product_id):
+                continue
+            port_num = int(port_str)
+            last = self._accum_reso_updated.get(port_num, 0.0)
+            if (now - last) < self._accum_reso_ttl_s and port_num in self._accum_reso_factor:
+                continue
+            ports_to_read.append(port_num)
+
+        if not ports_to_read:
+            return
+
+        def _read_ports():
+            results = {}
+            # Group by master so one CIP session can serve several ports.
+            by_master = {}
+            for port_num in ports_to_read:
+                master_ip, local_port = self._resolve_master_for_port(port_num, hmi_settings)
+                by_master.setdefault(master_ip, []).append((port_num, local_port))
+
+            for master_ip, entries in by_master.items():
+                try:
+                    with CIPDriver(master_ip) as master:
+                        for port_num, local_port in entries:
+                            try:
+                                req_data = ISDU_ACCUM_FLOW_RESO_INDEX.to_bytes(2, byteorder="little") + (0).to_bytes(1, byteorder="big")
+                                resp = master.generic_message(
+                                    service=0x4B,
+                                    class_code=0x85,
+                                    instance=0x01,
+                                    attribute=local_port,
+                                    request_data=req_data,
+                                )
+                                code = None
+                                if resp and not resp.error:
+                                    code = parse_isdu_uint8(resp.value)
+                                if code in (0, 1, 2, 3):
+                                    results[port_num] = accum_resolution_factor(code)
+                                else:
+                                    results[port_num] = None
+                            except Exception as port_e:
+                                logger.error(f"ISDU 2009 read failed on {master_ip} port {port_num}: {port_e}")
+                                results[port_num] = None
+                except Exception as e:
+                    logger.error(f"CIP connect failed while reading ISDU 2009 on {master_ip}: {e}")
+                    for port_num, _ in entries:
+                        results[port_num] = None
+            return results
+
+        loop = asyncio.get_event_loop()
+        results = await loop.run_in_executor(None, _read_ports)
+        stamp = time.monotonic()
+        for port_num, factor in results.items():
+            if factor is not None:
+                self._accum_reso_factor[port_num] = factor
+            elif port_num not in self._accum_reso_factor:
+                self._accum_reso_factor[port_num] = DEFAULT_ACCUM_FLOW_RESO_FACTOR
+            # Stamp even on failure so a down master is not hammered every poll.
+            self._accum_reso_updated[port_num] = stamp
 
     @staticmethod
     def get_modbus_layout(master_type, port_num, sensor_map=None):
@@ -615,6 +712,7 @@ class ModbusClient:
                 self.word_swap = hmi_settings.get("word_swap", False)
 
                 await asyncio.gather(*(self._poll_single_master(m, hmi_settings, sensor_parser) for m in masters))
+                await self.refresh_accum_flow_resolutions(hmi_settings)
 
                 self.master_online = any(self.master_status.get(m["ip"], False) for m in masters)
                 if masters:
