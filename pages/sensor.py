@@ -18,6 +18,12 @@ from shared_state import (
     get_total_ports,
 )
 from components import ValveToggle, GaugeSettingsDialog, KeyboardInput
+from flow_scaling import (
+    apply_accum_resolution,
+    format_total_flow,
+    simulate_raw_flow_total,
+    volume_unit_for_flow_unit,
+)
 
 @ui.page('/sensor/{port_id}')
 def sensor_page(port_id: str):
@@ -135,6 +141,7 @@ def sensor_page(port_id: str):
         def render_sensor_data():
             elements.clear()
             temp_unit, pres_unit, flow_unit = get_effective_units(port_num)
+            volume_unit = volume_unit_for_flow_unit(flow_unit)
             
             def open_settings(metric, label):
                 if not _is_authorized():
@@ -186,7 +193,7 @@ def sensor_page(port_id: str):
                 with ui.row().classes('w-full justify-center items-center q-pa-sm bg-black/20 rounded-b gap-8'):
                     with ui.row().classes('items-center gap-3'):
                         ui.label("TOTAL FL:").classes('text-subtitle1 text-grey-5 font-bold')
-                        elements['flow_tot_lbl'] = ui.label(f"0 {flow_unit}").classes('text-h6 text-white text-bold')
+                        elements['flow_tot_lbl'] = ui.label(f"0 {volume_unit}").classes('text-h6 text-white text-bold')
                     
                     ui.button("RESET", on_click=lambda: reset_flow(port_num)).classes('w-[168px] h-[72px] rounded-full border-4 border-solid border-white text-white font-bold text-lg tracking-wider shadow-sm shrink-0 scale-90').style('background-color: #303030 !important').props('unelevated no-caps')
 
@@ -220,7 +227,7 @@ def sensor_page(port_id: str):
                 if "MP-F" in sensor_type:
                     data = {
                         '1FlowInst': random.uniform(10, 500) * 10,
-                        '1FlowTotal': random.uniform(100, 5000),
+                        '1FlowTotal': simulate_raw_flow_total(random.uniform(100, 5000)),
                         '1Pressure': random.uniform(50, 800),
                         '1Temperature': random.uniform(200, 800),
                         '1Humidity': random.uniform(300, 700)
@@ -247,6 +254,7 @@ def sensor_page(port_id: str):
                 return
             
             temp_unit, pres_unit, flow_unit = get_effective_units(port_num)
+            volume_unit = volume_unit_for_flow_unit(flow_unit)
             
             def _get_sensor_val(key, v_type):
                 # Try to find value by key (either simplified ID or descriptive label)
@@ -295,7 +303,9 @@ def sensor_page(port_id: str):
 
             if "MP-F" in sensor_type:
                 flow = _get_sensor_val('1FlowInst', 'flow')
-                flow_tot = apply_unit_scaling(data.get('1FlowTotal', 0), 'flow_total', port_num)
+                reso_factor = modbus_client.get_accum_flow_resolution(port_num)
+                flow_tot_native = apply_accum_resolution(data.get('1FlowTotal', 0), reso_factor)
+                flow_tot = apply_unit_scaling(flow_tot_native, 'flow_total', port_num)
                 pressure = _get_sensor_val('1Pressure', 'pres')
                 temp = _get_sensor_val('1Temperature', 'temp')
                 hum = _get_sensor_val('1Humidity', 'hum')
@@ -307,7 +317,7 @@ def sensor_page(port_id: str):
                 update_knob('flow_knob', flow, 'flow', 200, 160, 180, "#3b82f6", "#60a5fa", "#2563eb")
 
                 if tot_lbl := elements.get('flow_tot_lbl'):
-                    new_tot_text = f"{round(flow_tot, 1)} {flow_unit}"
+                    new_tot_text = format_total_flow(flow_tot, volume_unit, reso_factor)
                     if tot_lbl.text != new_tot_text:
                         tot_lbl.set_text(new_tot_text)
                 
